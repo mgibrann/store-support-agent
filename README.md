@@ -69,3 +69,7 @@ Not measured yet. This section will hold the comparison table once stage 3 of th
 ## Disclaimer
 
 This is a learning and portfolio project. It uses made-up customers, orders, and payments only.
+
+## License
+
+[MIT](LICENSE). The Medusa backend in `infra/medusa/app` keeps [its own notice](infra/medusa/app/LICENSE).

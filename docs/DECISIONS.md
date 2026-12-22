@@ -1,6 +1,6 @@
 # Decisions
 
-Each entry says what was chosen, why, and what would change it. D1 to D8 are the original decisions. D9 to D14 were added after reading the Medusa and Chatwoot source and are **proposed**, until stage 0 is done. D15 adds the FAQ, D16 the later stages, and D17 the model provider.
+Each entry says what was chosen, why, and what would change it. D1 to D8 are the original decisions. D9 to D14 were added after reading the Medusa and Chatwoot source and are **proposed**, until stage 0 is done. D15 adds the FAQ, D16 the later stages, D17 the model provider, and D18 the licence.
 
 ## D1. Add to an existing system instead of building a new app
 
@@ -100,6 +100,11 @@ Each entry says what was chosen, why, and what would change it. D1 to D8 are the
 **How:** one interface and two adapters ([Architecture](ARCHITECTURE.md#model)). `deepseek-flash` is the proposed default.
 **Cost:** two API formats to support and test.
 
+## D18. MIT licence
+
+**Why:** short and widely used, and the same licence as the Medusa starter code in this repository.
+**Note:** the code in `infra/medusa/app` keeps its own [licence file](../infra/medusa/app/LICENSE), with Medusa's copyright.
+
 ## Open
 
 | Question | Proposed answer | Needed by |
@@ -109,4 +114,3 @@ Each entry says what was chosen, why, and what would change it. D1 to D8 are the
 | How staff sign in to the approval page | Own table of staff with a password. Using Medusa's admin login is the alternative. | Stage 2 |
 | Hosting for the demo | None yet | Stage 5 |
 | Whether to support Indonesian in the chat | English only in version 1. It would need its own scenarios. | After stage 3 |
-| Licence of this repository | None yet | Before publishing |
