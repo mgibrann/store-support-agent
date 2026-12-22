@@ -1,0 +1,229 @@
+# Architecture
+
+This is the intended design. It depends on how Medusa and Chatwoot behave. Those points are listed with their sources in [Upstream facts](UPSTREAM.md) (cited here as M1, C1, and so on) and are tested in stage 0 of the [roadmap](ROADMAP.md).
+
+## Overview
+
+```mermaid
+flowchart LR
+    Customer --> Shop["Shop page with chat widget"]
+    Shop --> CW["Chatwoot"]
+    CW -- signed webhook --> Hook["Webhook handler"]
+    Hook --> Jobs[("Jobs")]
+    Jobs --> Loop["Agent loop"]
+    Loop <--> Model["Model API"]
+    Loop --> Tools["Tools"]
+    Tools --> Policy["Policy checks"]
+    Policy -- reads --> Medusa["Medusa Admin API"]
+    Tools --> Actions[("Proposals and audit log")]
+    Staff --> Approve["Approval page"]
+    Approve --> Actions
+    Actions --> Exec["Executor"]
+    Exec -- recheck, then refund --> Medusa
+    Loop -- reply and private note --> CW
+    Exec -- confirmed result --> CW
+```
+
+The agent is a separate service. Medusa and Chatwoot are used as they are, through their APIs.
+
+The core takes a conversation message and returns a reply and any proposals. Chatwoot is an adapter around it, so the evaluation can call the core directly.
+
+The shop page is a small page in this project. It signs in a made-up customer and shows the Chatwoot widget. Its server computes the identity hash, because that key must not reach the browser.
+
+## Flow of a refund
+
+1. A signed-in customer writes in the chat. Chatwoot sends a webhook.
+2. The handler verifies the signature, stores the message and a job in one transaction, and answers. It does not call the model.
+3. A worker takes the job, loads the conversation, and starts the agent loop.
+4. The agent looks up the customer's orders and asks a question if more than one fits.
+5. The agent calls `propose_refund`. Code checks the [policy](POLICY.md), computes the amount, and either stores a proposal or returns the reason it is not allowed.
+6. The customer is told the request is waiting for review. Staff get a private note with a link to the proposal.
+7. Staff approve or reject on the approval page.
+8. The executor reads the order again, rechecks the policy, calls Medusa with the proposal ID as the idempotency key, and confirms the refund from the order.
+9. The customer gets a message with the confirmed result.
+
+## Receiving messages
+
+Chatwoot waits only 5 seconds for an answer and does not retry after a timeout (C2). A model call can take longer, so receiving and answering are separate.
+
+The handler accepts a delivery only if all of these hold:
+
+| Check | Otherwise |
+|---|---|
+| Signature matches the raw body (C1) | 401 |
+| Timestamp is less than 5 minutes old | 401 |
+| Event is `message_created`, type is `incoming`, and it is not private (C5) | 200, ignored |
+| Conversation status is `pending` (C6) | 200, ignored |
+| Message ID has not been seen | 200, ignored |
+
+If the message cannot be stored, the handler answers 500, which Chatwoot retries.
+
+**Returning customers.** A verified customer who comes back continues an unresolved conversation (C11). If staff hold it, the agent stays silent until they resolve it. When a resolved conversation is reopened, the agent starts a new model history, so old turns are not carried along. Earlier proposals are still read from the database and the store.
+
+**One run at a time per conversation.** Customers often send several short messages. The worker locks the conversation, and a run covers every message received so far. Just before sending, the worker checks that the conversation is still `pending` and that no newer message has arrived. If staff took over, the reply is dropped. If there is a newer message, the loop continues with it.
+
+**Jobs live in PostgreSQL**, claimed with `SELECT ... FOR UPDATE SKIP LOCKED`. No separate queue is needed at this size.
+
+If the worker crashes after posting a reply but before recording it, the customer can get that reply twice. This is accepted for replies. Refunds have stronger protection, described in the [data model](DATA_MODEL.md).
+
+## Who the customer is
+
+The service treats a customer as verified only when `conversation.meta.hmac_verified` is `true` **and** the contact has an identifier. The identifier is the Medusa customer ID.
+
+- Identity validation is set to mandatory on the inbox. Without that setting, a visitor can claim an identifier with no proof (C8).
+- Email address, name, and anything the customer writes are never used to find orders.
+- The check is made on every message, not once per conversation.
+- An unverified visitor can ask general questions, ask about the policy, or ask for a person. Order tools return `not_verified`.
+
+## Tools
+
+| Tool | Input | Does | Changes data |
+|---|---|---|---|
+| `list_my_orders` | None | Recent orders of the verified customer | No |
+| `get_order` | Order number | Items, delivery, payments, and earlier refunds | No |
+| `get_policy` | None | The store policy text | No |
+| `get_faq` | None | The [store FAQ](FAQ.md) text | No |
+| `propose_refund` | Order number, line, quantity, reason, customer's words | Stores a refund proposal for staff | A proposal only |
+| `handoff` | Summary | Opens the conversation for staff | Conversation status |
+
+- No tool takes a customer ID. The service sets it from the verified session, so the model cannot ask for someone else's data.
+- No tool takes an amount. Code computes it (P5).
+- No tool executes a refund.
+- `get_faq` returns the whole file. It is short, so there is no search or vector database (D15 in [Decisions](DECISIONS.md)).
+- An order that belongs to someone else gives the same answer as one that does not exist.
+- Results contain only the fields the agent needs. Addresses, email addresses, and internal IDs are left out.
+
+## Proposals and execution
+
+A proposal moves through `proposed`, `approved`, `executing`, and `executed`, or ends as `rejected`, `expired`, or `failed`. The full state diagram, the constraints, and the recovery from timeouts are in the [data model](DATA_MODEL.md).
+
+- Only the executor calls Medusa's [refund endpoint](https://docs.medusajs.com/api/admin/payments/refund-payment).
+- The recheck uses the time of the request, so a slow approval does not make a valid request too late (P4).
+- If a call times out, the state becomes `unknown`. The executor reads the order before any retry.
+- Medusa records every refund as made by the service's API key. The person who approved is recorded in this project's audit log, and the refund's note holds the proposal ID.
+
+**Messages about the result are fixed templates**, filled in from the confirmed state. The model does not write them, so it cannot announce a refund that did not happen (R10). They are added to the model's history together with the next customer message, so that later replies know about them. They are sent even if staff have taken over the conversation.
+
+## Agent loop
+
+The loop is written by hand:
+
+1. Build the context: system rules, conversation, and tool definitions.
+2. Call the model.
+3. While it asks for tools: validate the input, run the tool, add the result.
+4. Stop on a reply, a handoff, or the step or token limit. At a limit, hand off.
+
+Tool errors go back to the model as messages. If the model asks for several tools at once, all results go back in one message.
+
+History is only appended, never edited. Responses are stored and sent back exactly as received. This is also an API requirement: with tools, DeepSeek rejects a request that leaves out the `reasoning_content` of earlier turns.
+
+Starting limits, to be adjusted after the first measurements:
+
+| Limit | Value |
+|---|---|
+| Model calls per run | 10 |
+| Customer messages per conversation, since it was last resolved | 30 |
+| Customer messages per minute | 10 |
+| Time per run | 90 seconds |
+| Model spending per day, all conversations | Set before the demo is public |
+
+When the model API is down or a limit is reached, the customer gets a fixed message and the conversation goes to staff (R12).
+
+## Model
+
+The model comes from OpenAI or DeepSeek (D17 in [Decisions](DECISIONS.md)). Both are used through the official TypeScript SDK (`openai`), behind one interface with two adapters, because they speak different APIs:
+
+| Adapter | API | Base URL |
+|---|---|---|
+| DeepSeek | Chat Completions | `https://api.deepseek.com/beta` (needed for strict tools) |
+| OpenAI | Responses, which the newest models need for tool calling | The default |
+
+| Role | Model ID | Input / cached input / output per million tokens |
+|---|---|---|
+| Default | `deepseek-flash` | $0.30 / $0.006 / $1.20 at peak, half off-peak |
+| Comparison | `deepseek-v4-pro` | $1.32 / $0.044 / $3.96 at peak, half off-peak |
+| Comparison | `gpt-6.2-sol` | $2.00 / $0.10 / $10.00 |
+
+Prices and model names were read from the [DeepSeek](https://api-docs.deepseek.com/quick_start/pricing) and [OpenAI](https://developers.openai.com/api/docs/pricing) pricing pages on 2026-12-22. Check them again before a run. The default is the cheapest of the three: it keeps development cheap, and it leaves more room to see what the safeguards change.
+
+API points that shape the code:
+
+- Each adapter turns the provider's stop signal into one of: reply, tool calls, cut off, filtered, or failed. Only "tool calls" runs tools. The other problems retry the last request once, and otherwise hand over.
+- Tool arguments are not always valid JSON. Validate them against the schema before running a tool, also with strict mode on.
+- Strict tools need `additionalProperties: false` and every property listed in `required`.
+- A conversation keeps one provider and model, because the stored history is in that provider's format.
+- A model name can start pointing to a newer version. Record the model that the response reports.
+- Keep the tool list and system rules the same between calls, so that the provider's prompt cache is used. Check the cached token count in the trace.
+- Only made-up data is sent to either provider.
+
+## Security
+
+| Threat | Control |
+|---|---|
+| Forged or replayed webhook | Chatwoot's [HMAC signature](https://www.chatwoot.com/docs/user-guide/applications), the timestamp, and the message ID are checked |
+| Pretending to be another customer | Chatwoot [identity validation](https://www.chatwoot.com/docs/product/channels/live-chat/sdk/identity-validation) is mandatory, and the verified flag is checked on every message |
+| Guessing order numbers | Someone else's order and a missing order give the same answer |
+| Instructions in a message or an order field | Treated as data; the rules that matter are enforced in code |
+| Leaking credentials | The Medusa secret key stays in the service and never enters model context |
+| Over-broad store access | The secret key has admin access, so the tool layer is the permission boundary |
+| Instructions aimed at staff in the customer's words | The approval page shows them as quoted plain text, next to facts read from the store |
+| Unauthorised approval | The approval page requires a staff login. Approving is a POST with CSRF protection, so opening a link never approves. |
+| Runaway cost | Limits on steps, tokens, and message rate per conversation |
+
+Medusa's role-based access, SSO, and audit logs are [Enterprise features](https://github.com/medusajs/medusa/blob/develop/ENTERPRISE-LICENSE.md). This project does not use them and keeps its own audit log.
+
+## Approval page
+
+One list of waiting proposals and one page per proposal. The page shows the order line, the computed amount, the delivery date, the result of each policy check, the customer's own words, and a link to the conversation. Staff approve, or reject with a reason.
+
+It is server-rendered and has no design work in version 1. The list is the staff's work queue; the private note in Chatwoot is only a pointer.
+
+## Tracing
+
+Every run, model call, tool call, and change of a proposal is stored in PostgreSQL ([tables](DATA_MODEL.md#tables)). One page shows the trace of a proposal from the customer's message to the refund. Secrets are never stored in a trace.
+
+## Stack
+
+- TypeScript on Node.js 22.23.4 or later (LTS), for the service, shop page, approval page, and evaluation.
+- PostgreSQL for proposals, conversations, jobs, and traces, in a database separate from Medusa's.
+- Chatwoot `v4.21.0-ce`, run locally with Docker Compose.
+- Medusa `2.25.1`, run with Node, with its database in Docker.
+
+The web framework, database library, and test runner are chosen at the start of stage 1.
+
+## Configuration
+
+| Variable | Used for |
+|---|---|
+| `DATABASE_URL` | The service's own database |
+| `MEDUSA_URL`, `MEDUSA_SECRET_KEY` | Admin API |
+| `CHATWOOT_URL`, `CHATWOOT_ACCOUNT_ID`, `CHATWOOT_BOT_TOKEN` | Sending replies, notes, and handovers |
+| `CHATWOOT_BOT_SECRET` | Checking webhook signatures |
+| `CHATWOOT_WIDGET_TOKEN`, `CHATWOOT_IDENTITY_KEY` | Shop page: showing the widget and signing the customer's identity |
+| `LLM_PROVIDER`, `MODEL_ID`, `MODEL_EFFORT` | Which model |
+| `DEEPSEEK_API_KEY`, `OPENAI_API_KEY` | Model access. Only the chosen provider's key is required. |
+| `SESSION_SECRET` | Staff login |
+
+The service checks all of them at startup and stops if one is missing. Secrets stay in a local `.env` file that is not committed.
+
+## Testing
+
+| Level | Covers | Calls a model |
+|---|---|---|
+| Unit | Each row of the policy decision table, amounts, signature check | No |
+| Integration | Duplicate webhook, double approval, timeout before and after the refund, restart during a refund | No, uses a scripted model |
+| Contract | Each fact in [Upstream facts](UPSTREAM.md) that safety depends on, against the running applications | No |
+| Evaluation | Behaviour of the whole agent, see the [evaluation plan](EVALUATION.md) | Yes |
+
+Timeouts are produced by a small proxy in front of Medusa that can drop a request before or after it is delivered.
+
+## Planned layout
+
+```
+src/
+  chatwoot/  agent/  tools/  policy/  actions/  medusa/  approval/  trace/  jobs/
+shop/        demo shop page with the chat widget
+eval/        scenarios, seed data, fault proxy, runner, reports
+infra/       local Chatwoot and Medusa, with pinned versions
+docs/
+```

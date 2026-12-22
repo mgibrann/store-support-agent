@@ -1,0 +1,112 @@
+# Decisions
+
+Each entry says what was chosen, why, and what would change it. D1 to D8 are the original decisions. D9 to D14 were added after reading the Medusa and Chatwoot source and are **proposed**, until stage 0 is done. D15 adds the FAQ, D16 the later stages, and D17 the model provider.
+
+## D1. Add to an existing system instead of building a new app
+
+**Why:** this is the situation most teams are in, and it is what the project is meant to show.
+**Cost:** setup is heavier, and behaviour depends on two applications this project does not control.
+
+## D2. Medusa for the store
+
+**Why:** TypeScript, self-hosted, a refund API, and a database that can be reset for evaluation.
+**Alternatives:** Shopify is better known but harder to reset. Vendure already ships an [MCP server with a refund tool](https://vendure.io/blog/vendure-core-v3-8-release), which leaves less to design. Saleor is Python.
+**Revisit if:** stage 0 shows refunds cannot be tested locally.
+
+## D3. Chatwoot for the helpdesk
+
+**Why:** open source, with a webhook and agent bot interface, so staff handoff does not have to be built.
+**Cost:** a second service to run. The evaluation avoids it by calling the agent core directly.
+**Alternatives:** [Libredesk](https://support.libredesk.io/en/articles/webhooks) is the closest, with signed webhooks and identity verification, but its webhook and live chat pages describe no agent bot. Rocket.Chat is built mainly for team chat. Zammad, FreeScout, and osTicket centre on tickets and email.
+**Revisit if:** stage 0 shows Chatwoot's agent bot cannot verify webhooks or identify the customer. The source code says it can do both (C1 and C7 in [Upstream facts](UPSTREAM.md)).
+
+## D4. The agent proposes, code executes
+
+**Why:** the model's output is not trusted with money. The policy, the one-refund rule, and approval hold even if the model is wrong or manipulated.
+**Cost:** slower for the customer, and staff have work to do.
+**Revisit:** after measuring, consider automatic approval for small refunds.
+
+## D5. Write the agent loop by hand
+
+**Why:** the approval step, logging, and evaluation need full control, and building the loop is part of what the project shows.
+**Alternative:** an agent framework, or a provider's hosted agent service. Not chosen for the reasons above.
+**Cost:** more code.
+
+## D6. Own approval page instead of buttons inside Chatwoot
+
+**Why:** a small page with a staff login is under this project's control. Chatwoot gets a private note linking to it.
+**Revisit if:** Chatwoot offers a simple way to approve inside the conversation.
+
+## D7. TypeScript for everything, including evaluation
+
+**Why:** one toolchain, and the evaluation shares types and the database with the service.
+**Exception:** the training script in [stage 10](LEARNING.md#stage-10-fine-tuning) is Python, where the fine-tuning tools are.
+
+## D8. Refunds first
+
+**Why:** it moves money, needs identity, policy, and approval, and covers the parts that later actions reuse.
+
+## D9. Answer the webhook first, run the agent afterwards
+
+**Why:** Chatwoot waits 5 seconds and does not retry after a timeout. A slow model call would lose the message.
+**How:** the message and a job are stored in PostgreSQL, and a worker does the rest.
+**Alternative:** a queue such as Redis with BullMQ. It adds a service without a benefit at this size.
+**Cost:** a worker, locking per conversation, and recovery after a crash.
+
+## D10. The verified flag and the Medusa customer ID identify the customer
+
+**Why:** in Chatwoot an identifier can be set without proof unless validation is mandatory, and visitors can type any email address.
+**Cost:** guests who ordered without an account cannot be helped by the agent. They are handed to staff.
+**Revisit if:** guest orders matter. A code sent to the order's email address would be the next step.
+
+## D11. Use the proposal ID as the refund's idempotency key
+
+**Why:** a retry after a timeout cannot pay twice, even if this service has lost track.
+**Cost:** needs Medusa 2.22 or later. A refused retry has to be checked against the order.
+
+## D12. A small shop page of our own
+
+**Why:** something has to sign in a customer and compute the identity hash on a server. A full storefront, such as the one in Medusa's [starter](https://github.com/medusajs/dtc-starter), adds nothing to the question.
+**Cost:** the demo does not look like a real shop.
+
+## D13. Code computes amounts and writes result messages
+
+**Why:** these are the two places where a wrong word or number costs money or trust, and neither needs a model.
+**Cost:** result messages sound less natural.
+
+## D14. One proposal per order line
+
+**Why:** the rule "refunded at most once" becomes a database constraint, and staff decide on one thing at a time.
+**Cost:** two damaged products need two approvals.
+
+## D15. An FAQ in version 1, as one file
+
+**Why:** a support chat that cannot say what shipping costs feels incomplete, and answering is read-only, so it adds little risk.
+**How:** `get_faq` returns [one short file](FAQ.md) in full.
+**Alternatives:** search over a vector database, or Chatwoot's help center. Neither is needed for a file this size.
+**Cost:** the file and the store's seed data have to be kept in step.
+**Revisit if:** the content grows too large to send whole. Stage 6 tests where that point is.
+
+## D16. Retrieval, memory, several agents, and fine-tuning come after the core
+
+**Why:** this project is also for learning, and these are worth learning. After stage 3 there is a way to measure whether each one helps.
+**How:** stages 6 to 10, each against a simpler baseline ([Learning tracks](LEARNING.md)).
+**Cost:** a longer project, and some of these parts may turn out not to help this application. That is reported, not hidden.
+**Alternative:** separate practice projects. They would lack the real system and the evaluation.
+
+## D17. OpenAI or DeepSeek for the model
+
+**Why:** the project owner's choice.
+**How:** one interface and two adapters ([Architecture](ARCHITECTURE.md#model)). `deepseek-flash` is the proposed default.
+**Cost:** two API formats to support and test.
+
+## Open
+
+| Question | Proposed answer | Needed by |
+|---|---|---|
+| Default model and budget | `deepseek-flash`, under $30 for one full evaluation ([estimate](EVALUATION.md#size-and-cost-of-a-full-run)) | Stage 1 |
+| Policy details added in [Store policy](POLICY.md): shipping not refunded, 48-hour expiry, rejection is final, partial quantities | As written there | Stage 2 |
+| How staff sign in to the approval page | Own table of staff with a password. Using Medusa's admin login is the alternative. | Stage 2 |
+| Hosting for the demo | None yet | Stage 5 |
+| Whether to support Indonesian in the chat | English only in version 1. It would need its own scenarios. | After stage 3 |
+| Licence of this repository | None yet | Before publishing |
