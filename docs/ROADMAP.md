@@ -6,7 +6,7 @@ A stage is done when its exit check passes.
 |---|---|---|
 | 0. Feasibility | Run Medusa and Chatwoot locally. Do a refund and receive a webhook by hand. | The checks below are done and these documents are corrected |
 | 1. Read only | Webhook handler, jobs, agent core, FAQ, order lookup, handoff, shop page | A verified customer asks for an order's status in the chat and gets the right answer. An unverified visitor gets general answers but no order data. |
-| 2. Refunds | Policy checks, proposals, approval page, executor, audit log, integration tests | One refund goes from chat to store after approval, a second attempt is blocked, and a timeout does not pay twice |
+| 2. Refunds | Database migrations, policy checks, proposals, approval page, executor, audit log, integration tests | One refund goes from chat to store after approval, a second attempt is blocked, and a timeout does not pay twice |
 | 3. Evaluation | Seed data, scenarios, runner, setups A to D | One command produces the comparison table |
 | 4. Hardening | Fix the failure causes found in stage 3 | New held-out results reported next to the earlier ones |
 | 5. Ship | Public demo with fake data and a spending limit, short video, write-up | A stranger can try a refund request |

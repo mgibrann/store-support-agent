@@ -2,7 +2,7 @@
 
 The service has its own PostgreSQL database, separate from Medusa's. Medusa stays the source of truth for orders and payments. This database stores what the agent did and why.
 
-This is the intended design. Column lists show what matters, not every column. The tables up to `tool_calls` exist ([schema](../src/schema.sql)); the rest come with stage 2.
+This is the intended design. Column lists show what matters, not every column. The tables up to `outbox` exist ([schema](../src/schema.sql)); the rest come with stage 2.
 
 ## Tables
 
@@ -15,6 +15,7 @@ This is the intended design. Column lists show what matters, not every column. T
 | `runs` | One agent loop for one or more new customer messages | `conversation_id`, `session`, `model`, `code_version`, `stop_cause` |
 | `model_calls` | Each request to the model | `run_id`, `served_by`, `stop_reason`, token counts, duration. Cost is worked out from the token counts. |
 | `tool_calls` | Each tool use | `run_id`, `name`, `input`, `result`, `is_error`, duration |
+| `outbox` | Replies, notes, and handovers to be sent, saved before sending | `conversation_id`, `kind`, `content`, `done_at` |
 | `proposals` | Refunds waiting, decided, or done | See below |
 | `proposal_events` | Audit log, append only | `proposal_id`, `from_state`, `to_state`, `actor`, `detail`, `at` |
 | `staff` | People who may approve | `email`, `password_hash` |

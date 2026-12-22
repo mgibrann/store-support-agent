@@ -66,7 +66,7 @@ If the message cannot be stored, the handler answers 500, which Chatwoot retries
 
 **Jobs live in PostgreSQL**, claimed with `SELECT ... FOR UPDATE SKIP LOCKED`. No separate queue is needed at this size.
 
-If the worker crashes after posting a reply but before recording it, the customer can get that reply twice. This is accepted for replies. Refunds have stronger protection, described in the [data model](DATA_MODEL.md).
+**Sending.** The reply and the handover are saved together with the history, and then sent one step at a time. If a step fails, the retry sends only what is left and does not call the model again. If the worker crashes after a step but before recording it, that one step is repeated, so the customer can get a reply twice. This is accepted for replies. Refunds have stronger protection, described in the [data model](DATA_MODEL.md).
 
 ## Who the customer is
 
@@ -81,7 +81,7 @@ The service treats a customer as verified only when `conversation.meta.hmac_veri
 
 | Tool | Input | Does | Changes data |
 |---|---|---|---|
-| `list_my_orders` | None | Recent orders of the verified customer | No |
+| `list_my_orders` | None | The 20 newest orders of the verified customer, and how many older ones there are | No |
 | `get_order` | Order number | Items, delivery, payments, and earlier refunds | No |
 | `get_policy` | None | The store policy text | No |
 | `get_faq` | None | The [store FAQ](FAQ.md) text | No |
