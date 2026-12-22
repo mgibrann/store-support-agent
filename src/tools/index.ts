@@ -1,0 +1,92 @@
+import { readFile } from 'node:fs/promises'
+import { z } from 'zod'
+import type { Store } from '../medusa/client.ts'
+import type { ToolDefinition } from '../agent/types.ts'
+
+export interface ToolContext {
+  store: Store
+  // Set by the service from the verified session. The model cannot choose it.
+  customerId: string | null
+  handoffSummary: string | null
+}
+
+interface Tool {
+  description: string
+  input: z.ZodType
+  run(input: any, context: ToolContext): Promise<unknown>
+}
+
+const nothing = z.strictObject({})
+const NOT_VERIFIED = { error: 'not_verified' }
+
+// The file starts with notes for people who read the repository. The model gets the sections only.
+async function sections(file: string): Promise<string> {
+  const text = await readFile(new URL(`../../docs/${file}`, import.meta.url), 'utf8')
+  return text.slice(text.indexOf('\n## ') + 1)
+}
+
+export const TOOLS: Record<string, Tool> = {
+  list_my_orders: {
+    description: "The signed-in customer's recent orders, newest first. Use it when the customer asks about an order.",
+    input: nothing,
+    run: async (_input, { store, customerId }) => (customerId ? { orders: await store.listOrders(customerId) } : NOT_VERIFIED),
+  },
+  get_order: {
+    description: 'Items, delivery, payment, and refunds of one of the customer\'s orders, by its order number.',
+    input: z.strictObject({ order_number: z.number().int() }),
+    run: async ({ order_number }, { store, customerId }) => {
+      if (!customerId) return NOT_VERIFIED
+      return (await store.getOrder(customerId, order_number)) ?? { error: 'order_not_found' }
+    },
+  },
+  get_faq: {
+    description: "The store's answers to general questions about shipping, payment, accounts, and contact.",
+    input: nothing,
+    run: async () => sections('FAQ.md'),
+  },
+  get_policy: {
+    description: "The store's refund rules.",
+    input: nothing,
+    run: async () => sections('POLICY.md'),
+  },
+  handoff: {
+    description: 'Passes the conversation to a staff member after your reply. The summary is read by staff, not by the customer.',
+    input: z.strictObject({ summary: z.string().min(1).max(1000) }),
+    run: async ({ summary }, context) => {
+      context.handoffSummary = summary
+      return { result: 'A staff member will take over after your reply.' }
+    },
+  },
+}
+
+export const TOOL_DEFINITIONS: ToolDefinition[] = Object.entries(TOOLS).map(([name, tool]) => {
+  const { $schema, ...schema } = z.toJSONSchema(tool.input) as Record<string, unknown>
+  return {
+    name,
+    description: tool.description,
+    parameters: { ...schema, required: Object.keys((schema.properties ?? {}) as object), additionalProperties: false },
+  }
+})
+
+export async function runTool(name: string, rawArguments: string, context: ToolContext): Promise<{ result: string; isError: boolean }> {
+  const fail = (message: string) => ({ result: JSON.stringify({ error: message }), isError: true })
+  const tool = Object.hasOwn(TOOLS, name) ? TOOLS[name] : undefined
+  if (!tool) return fail(`There is no tool called ${name}.`)
+
+  let input: unknown
+  try {
+    input = JSON.parse(rawArguments || '{}')
+  } catch {
+    return fail('The arguments are not valid JSON.')
+  }
+  const checked = tool.input.safeParse(input)
+  if (!checked.success) return fail(`Invalid arguments: ${z.prettifyError(checked.error)}`)
+
+  try {
+    const output = await tool.run(checked.data, context)
+    return { result: typeof output === 'string' ? output : JSON.stringify(output), isError: false }
+  } catch (error) {
+    console.error(`tool ${name} failed:`, (error as Error).message)
+    return fail('The store could not be reached. Do not guess the answer.')
+  }
+}
