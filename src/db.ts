@@ -3,6 +3,12 @@ import pg from 'pg'
 
 export type Db = pg.Pool
 
+// When a new history starts, a reply or handover still waiting was meant for the old one.
+// Notes are for staff only, so they are still sent.
+export async function discardUnsent(db: Pick<Db, 'query'>, conversationId: number): Promise<void> {
+  await db.query("update outbox set done_at = now() where conversation_id = $1 and done_at is null and kind <> 'note'", [conversationId])
+}
+
 export async function openDb(url: string): Promise<Db> {
   await createDatabaseIfMissing(url)
   const pool = new pg.Pool({ connectionString: url, max: 10 })

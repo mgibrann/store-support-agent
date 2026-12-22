@@ -3,7 +3,7 @@ import type { Model } from './agent/types.ts'
 import { chatwootClient } from './chatwoot/client.ts'
 import { readPayload, signatureIsValid, type Incoming } from './chatwoot/webhook.ts'
 import { codeVersion, type Config } from './config.ts'
-import { openDb, transaction, type Db } from './db.ts'
+import { discardUnsent, openDb, transaction, type Db } from './db.ts'
 import { startWorker } from './jobs/worker.ts'
 import { medusaStore } from './medusa/client.ts'
 
@@ -15,6 +15,7 @@ export async function accept(db: Db, incoming: Incoming, deliveryId: string | nu
     if (incoming.kind === 'resolved') {
       // The next time this conversation is opened, the agent starts a new history.
       await client.query('update conversations set session = session + 1 where id = $1', [incoming.conversationId])
+      await discardUnsent(client, incoming.conversationId)
       return
     }
     const stored = await client.query(

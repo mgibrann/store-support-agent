@@ -208,3 +208,33 @@ test('a second worker does not start on a conversation that is being answered', 
   await retry(deps(model, helpdesk))
   assert.deepEqual([state.sent.length, model.seen.length], [1, 1])
 })
+
+for (const change of ['another customer', 'a resolved conversation'] as const) {
+  test(`a reply that was never sent is dropped after ${change}`, async () => {
+    const { helpdesk, state } = fakeHelpdesk()
+    let down = true
+    const flaky: Helpdesk = {
+      ...helpdesk,
+      reply: async (id, content) => (down ? Promise.reject(new Error('down')) : helpdesk.reply(id, content)),
+      handOver: async (id) => (down ? Promise.reject(new Error('down')) : helpdesk.handOver(id)),
+    }
+    const workerDeps = deps(scripted(say('Order of andi.'), say('Hello.')), flaky)
+    await failThreeTimes(workerDeps)
+    down = false
+    if (change === 'a resolved conversation') await accept(db, { kind: 'resolved', conversationId: 9 }, null)
+    await incoming(2, 'hi', change === 'another customer' ? 'cus_sari' : 'cus_andi')
+    await drain(workerDeps)
+    assert.deepEqual([state.sent, state.status], [[`${GREETING}\n\nHello.`], 'pending'])
+  })
+}
+
+test('giving up does not reopen a conversation that was resolved meanwhile', async () => {
+  const { helpdesk, state } = fakeHelpdesk()
+  let attempts = 0
+  const reply = async () => {
+    if (++attempts === 3) state.status = 'resolved'
+    throw new Error('reply failed')
+  }
+  await failThreeTimes(deps(scripted(say('Hello.')), { ...helpdesk, reply }))
+  assert.deepEqual([state.status, await jobStates()], ['resolved', ['failed']])
+})

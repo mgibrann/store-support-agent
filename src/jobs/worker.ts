@@ -1,7 +1,7 @@
 import { runAgent, type Recorder } from '../agent/loop.ts'
 import type { Message, Model } from '../agent/types.ts'
 import type { Helpdesk } from '../chatwoot/client.ts'
-import { transaction, type Db } from '../db.ts'
+import { discardUnsent, transaction, type Db } from '../db.ts'
 import type { Store } from '../medusa/client.ts'
 import type { ToolContext } from '../tools/index.ts'
 
@@ -46,6 +46,8 @@ async function markProcessed(db: Pick<Db, 'query'>, events: Event[], runId: numb
 
 // A new identity gets a new history, so one customer's order data never reaches another.
 async function sessionFor(db: Db, conversationId: number, customerId: string | null): Promise<number> {
+  const changed = await db.query('select 1 from conversations where id = $1 and customer_id is distinct from $2', [conversationId, customerId])
+  if (changed.rowCount) await discardUnsent(db, conversationId)
   const { rows } = await db.query(
     `insert into conversations (id, customer_id) values ($1, $2)
      on conflict (id) do update set
@@ -110,15 +112,16 @@ export async function answerConversation(deps: WorkerDeps, conversationId: numbe
   const { db, helpdesk, model } = deps
 
   for (let restarts = 0; ; restarts++) {
+    const events = await waitingEvents(db, conversationId)
+    const customerId = events.at(-1)?.customer_id
+    // Settled before anything is sent: a new identity discards what was written for the old one.
+    const session = customerId === undefined ? undefined : await sessionFor(db, conversationId, customerId)
     // Left over from an attempt that failed while sending.
     await deliver(deps, conversationId)
-    const events = await waitingEvents(db, conversationId)
-    if (events.length === 0) return
+    if (customerId === undefined || session === undefined) return
     // Staff may have taken over since the webhook arrived.
     if ((await helpdesk.status(conversationId)) !== 'pending') return markProcessed(db, events, null)
 
-    const customerId = events.at(-1)!.customer_id
-    const session = await sessionFor(db, conversationId, customerId)
     const { rows } = await db.query('select content from messages where conversation_id = $1 and session = $2 order by id', [conversationId, session])
     const history: Message[] = rows.map((row) => row.content)
     const question: Message[] = events.map((event) => ({ role: 'user', content: event.content }))
@@ -233,15 +236,13 @@ async function giveUp({ db, helpdesk }: WorkerDeps, conversationId: number) {
   try {
     const { rows: unsent } = await db.query('select kind, content from outbox where conversation_id = $1 and done_at is null order by id', [conversationId])
     const replied = unsent.length > 0 && !unsent.some((row) => row.kind === 'reply')
-    if (!replied) {
-      await helpdesk
-        .status(conversationId)
-        .then((status) => (status === 'pending' ? helpdesk.reply(conversationId, FALLBACK) : undefined))
-        .catch(report)
+    // Only a conversation the assistant still holds is answered and opened: a resolved one must stay so.
+    if ((await helpdesk.status(conversationId)) === 'pending') {
+      if (!replied) await helpdesk.reply(conversationId, FALLBACK).catch(report)
+      // Opening comes before the note: it is what puts the conversation in front of staff. If it
+      // fails, everything stays waiting and the customer's next message tries again.
+      await helpdesk.handOver(conversationId)
     }
-    // Opening comes before the note: it is what puts the conversation in front of staff. If it
-    // fails, everything stays waiting and the customer's next message tries again.
-    await helpdesk.handOver(conversationId)
     const note = unsent.find((row) => row.kind === 'note')?.content ?? handoverNote('The assistant could not process the last message.')
     await helpdesk.note(conversationId, note).catch(report)
     await db.query('update outbox set done_at = now() where conversation_id = $1 and done_at is null', [conversationId])

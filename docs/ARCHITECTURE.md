@@ -66,7 +66,7 @@ If the message cannot be stored, the handler answers 500, which Chatwoot retries
 
 **Jobs live in PostgreSQL**, claimed with `SELECT ... FOR UPDATE SKIP LOCKED`. No separate queue is needed at this size.
 
-**Sending.** The reply and the handover are saved together with the history, and then sent one step at a time. If a step fails, the retry sends only what is left and does not call the model again. If the worker crashes after a step but before recording it, that one step is repeated, so the customer can get a reply twice. This is accepted for replies. Refunds have stronger protection, described in the [data model](DATA_MODEL.md).
+**Sending.** The reply and the handover are saved together with the history, and then sent one step at a time. If a step fails, the retry sends only what is left and does not call the model again. A reply or handover that is still unsent when a new history starts is discarded. If the worker crashes after a step but before recording it, that one step is repeated, so the customer can get a reply twice. This is accepted for replies. Refunds have stronger protection, described in the [data model](DATA_MODEL.md).
 
 ## Who the customer is
 
