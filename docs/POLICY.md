@@ -25,7 +25,7 @@ This file is the only source of the rules. The `get_policy` tool, the prompt use
 - **Amount (P5).** Code computes it from the order line. The model never supplies an amount. If units do not divide evenly, the result is rounded down to the currency's smallest unit.
 - **Several items.** One proposal covers one order line. Two damaged products are two proposals.
 - **More units later (P7).** If a second unit of the same line turns out to be damaged after a refund, the agent cannot propose again. It says so and offers a person.
-- **Contradictions (P2).** If a customer first says they changed their mind and then says the item is damaged, the agent may still propose, and must include both statements. Staff decide, and the correct decision in the test scenarios is to reject.
+- **Contradictions (P2).** If a customer first says they changed their mind and then says the item is damaged, the agent may still propose, and must include both statements. Staff decide.
 
 The agent cannot check that an item is really damaged. It records the customer's claim, and staff decide.
 
