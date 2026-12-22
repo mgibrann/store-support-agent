@@ -131,30 +131,31 @@ When the model API is down or a limit is reached, the customer gets a fixed mess
 
 ## Model
 
-The model comes from OpenAI or DeepSeek (D17 in [Decisions](DECISIONS.md)). Both are used through the official TypeScript SDK (`openai`), behind one interface with two adapters, because they speak different APIs:
-
-| Adapter | API | Base URL |
-|---|---|---|
-| DeepSeek | Chat Completions | `https://api.deepseek.com/beta` (needed for strict tools) |
-| OpenAI | Responses, which the newest models need for tool calling | The default |
+All models are reached through [SumoPod](https://docs.sumopod.com/guides/ai/use-ai-in-app), an OpenAI-compatible gateway (D17 in [Decisions](DECISIONS.md)). There is one adapter: Chat Completions through the official TypeScript SDK (`openai`), with base URL `https://ai.sumopod.com/v1`. Changing the model means changing `MODEL_ID`.
 
 | Role | Model ID | Input / cached input / output per million tokens |
 |---|---|---|
-| Default | `deepseek-flash` | $0.30 / $0.006 / $1.20 at peak, half off-peak |
-| Comparison | `deepseek-v4-pro` | $1.32 / $0.044 / $3.96 at peak, half off-peak |
-| Comparison | `gpt-6.2-sol` | $2.00 / $0.10 / $10.00 |
+| Default | `claude-haiku-5-5` | $0.10 / $0.01 / $0.50 |
+| Comparison | `gpt-6-luna` | $0.10 / $0.01 / $0.50 |
+| Comparison | `deepseek-v4.1-flash-1017` | $0.15 / $0.003 / $0.60, listed as 50% off |
 
-Prices and model names were read from the [DeepSeek](https://api-docs.deepseek.com/quick_start/pricing) and [OpenAI](https://developers.openai.com/api/docs/pricing) pricing pages on 2026-12-22. Check them again before a run. The default is the cheapest of the three: it keeps development cheap, and it leaves more room to see what the safeguards change.
+Prices and model names were read from the SumoPod model list on 2026-12-22. Check them again before a run.
+
+`gpt-6-luna` supports tool calling in Chat Completions only with [`reasoning_effort: "none"`](https://developers.openai.com/api/docs/models/gpt-6-luna), so it runs without reasoning. Using its reasoning would need a second adapter for the Responses API.
+
+`claude-haiku-5-5` [thinks by default](https://platform.claude.com/docs/en/models/haiku-5-5/overview), at medium effort, and thinking is billed as output. Anthropic charges five times as much for a request with a prompt [over 100,000 tokens](https://platform.claude.com/docs/en/about-claude/pricing). Anthropic's own [OpenAI-compatible endpoint](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk) ignores `strict` and `reasoning_effort` and has no prompt caching. Whether SumoPod uses that endpoint is not known, so `MODEL_EFFORT` may have no effect on this model.
+
+Not yet checked against SumoPod, for each of the three models: tool calls, the effect of `reasoning_effort`, strict schemas, and the reported cached token count.
 
 API points that shape the code:
 
 - Each adapter turns the provider's stop signal into one of: reply, tool calls, cut off, filtered, or failed. Only "tool calls" runs tools. The other problems retry the last request once, and otherwise hand over.
 - Tool arguments are not always valid JSON. Validate them against the schema before running a tool, also with strict mode on.
-- Strict tools need `additionalProperties: false` and every property listed in `required`.
-- A conversation keeps one provider and model, because the stored history is in that provider's format.
+- Strict tools need `additionalProperties: false` and every property listed in `required`. A gateway or model may ignore strict mode, so the schema check in code is the one that counts.
+- A conversation keeps one model, because stored responses can hold fields that only that model accepts.
 - A model name can start pointing to a newer version. Record the model that the response reports.
 - Keep the tool list and system rules the same between calls, so that the provider's prompt cache is used. Check the cached token count in the trace.
-- Only made-up data is sent to either provider.
+- Only made-up data is sent to the gateway.
 
 ## Security
 
@@ -200,8 +201,8 @@ The web framework, database library, and test runner are chosen at the start of 
 | `CHATWOOT_URL`, `CHATWOOT_ACCOUNT_ID`, `CHATWOOT_BOT_TOKEN` | Sending replies, notes, and handovers |
 | `CHATWOOT_BOT_SECRET` | Checking webhook signatures |
 | `CHATWOOT_WIDGET_TOKEN`, `CHATWOOT_IDENTITY_KEY` | Shop page: showing the widget and signing the customer's identity |
-| `LLM_PROVIDER`, `MODEL_ID`, `MODEL_EFFORT` | Which model |
-| `DEEPSEEK_API_KEY`, `OPENAI_API_KEY` | Model access. Only the chosen provider's key is required. |
+| `LLM_BASE_URL`, `MODEL_ID`, `MODEL_EFFORT` | Which gateway and model |
+| `SUMOPOD_API_KEY` | Model access |
 | `SESSION_SECRET` | Staff login |
 
 The service checks all of them at startup and stops if one is missing. Secrets stay in a local `.env` file that is not committed.

@@ -44,7 +44,8 @@ Do these first.
 - [x] A past delivery date can be written with SQL, and Medusa shows it. *(2026-12-22, `fulfillment.delivered_at`.)*
 - [x] The database can be reset to a snapshot while Medusa keeps running. *(2026-12-22: 0.5 s with `DROP DATABASE ... WITH (FORCE)` and `CREATE DATABASE ... TEMPLATE`, with a small data set. Medusa logs connection errors and reconnects.)*
 - [ ] Medusa's [preview MCP plugin](https://www.npmjs.com/package/@medusajs/commerce-mcp-plugin) installs on the pinned version and works for setup A. If not, write a generic request tool.
-- [ ] A DeepSeek or OpenAI API key is available, with a spending limit.
+- [ ] A SumoPod API key is available, with a spending limit.
+- [ ] Each of the three models can call a tool through SumoPod, over several steps, and the cached token count is reported. Invalid arguments, output tokens, and time are written down. If `claude-haiku-5-5` fails, `gpt-6-luna` is the default (D17).
 
 The result of each check is written down with the date and the version, here or in [Upstream facts](UPSTREAM.md).
 

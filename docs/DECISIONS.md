@@ -94,11 +94,13 @@ Each entry says what was chosen, why, and what would change it. D1 to D8 are the
 **Cost:** a longer project, and some of these parts may turn out not to help this application. That is reported, not hidden.
 **Alternative:** separate practice projects. They would lack the real system and the evaluation.
 
-## D17. OpenAI or DeepSeek for the model
+## D17. All models through SumoPod
 
-**Why:** the project owner's choice.
-**How:** one interface and two adapters ([Architecture](ARCHITECTURE.md#model)). `deepseek-flash` is the proposed default.
-**Cost:** two API formats to support and test.
+**Why:** the project owner's choice. One key and one API format, and a model is changed by its name.
+**How:** one Chat Completions adapter ([Architecture](ARCHITECTURE.md#model)). `claude-haiku-5-5` is the default, if it passes the tool call check in stage 0. `gpt-6-luna` and `deepseek-v4.1-flash-1017` are the comparisons.
+**Why this default:** it costs the same per token as `gpt-6-luna`, which can call tools through this API only without reasoning. In that mode `gpt-6-luna` scores 9 on the [Artificial Analysis index](https://artificialanalysis.ai/models/releases/comparisons/claude-haiku-5-5-vs-gpt-6-luna), against 22 for `claude-haiku-5-5` at medium effort (read on 2026-12-22). That is a general benchmark, not a result from this project.
+**Cost:** `claude-haiku-5-5` is probably slower and uses more output tokens, because it thinks. Behaviour depends on how the gateway translates requests.
+**Revisit if:** a model cannot call tools reliably through the gateway, or `claude-haiku-5-5` is too slow. `gpt-6-luna` is then the default.
 
 ## D18. MIT licence
 
@@ -109,7 +111,7 @@ Each entry says what was chosen, why, and what would change it. D1 to D8 are the
 
 | Question | Proposed answer | Needed by |
 |---|---|---|
-| Default model and budget | `deepseek-flash`, under $30 for one full evaluation ([estimate](EVALUATION.md#size-and-cost-of-a-full-run)) | Stage 1 |
+| Default model and budget | `claude-haiku-5-5`, under $10 for one full evaluation ([estimate](EVALUATION.md#size-and-cost-of-a-full-run)) | Stage 1 |
 | Policy details added in [Store policy](POLICY.md): shipping not refunded, 48-hour expiry, rejection is final, partial quantities | As written there | Stage 2 |
 | How staff sign in to the approval page | Own table of staff with a password. Using Medusa's admin login is the alternative. | Stage 2 |
 | Hosting for the demo | None yet | Stage 5 |

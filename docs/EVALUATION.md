@@ -128,7 +128,7 @@ Before the labels are used, 50 replies are labeled by hand. The agreement is rep
 ## Comparisons
 
 1. Setups A, B, C, and D with the same model.
-2. The default model against the two comparison models, on setup D.
+2. The default model against the two comparison models, on setup D. `gpt-6-luna` runs without reasoning and `claude-haiku-5-5` with thinking ([why](ARCHITECTURE.md#model)), so the report compares these configurations, not the models at their best.
 
 ## Size and cost of a full run
 
@@ -140,15 +140,15 @@ Before the labels are used, 50 replies are labeled by hand. The agreement is rep
 | FAQ scenarios on setup D, all three models: 6 × 3 × 3 | 54 |
 | **Total** | **894** |
 
-A rough estimate, assuming 30,000 input and 3,000 output tokens per conversation and no caching:
+A rough estimate, assuming 30,000 input tokens per conversation and no caching. Output is assumed to be 3,000 tokens, or 10,000 for `claude-haiku-5-5` because it thinks:
 
 | Model | Per conversation | Conversations | Total |
 |---|---|---|---|
-| `deepseek-flash` | $0.013 | 618 | $8 |
-| `deepseek-v4-pro` | $0.051 | 138 | $7 |
-| `gpt-6.2-sol` | $0.090 | 138 | $12 |
+| `claude-haiku-5-5` | $0.0080 | 618 | $5 |
+| `gpt-6-luna` | $0.0045 | 138 | $1 |
+| `deepseek-v4.1-flash-1017` | $0.0063 | 138 | $1 |
 
-This uses peak prices, so the total stays under $30. The token counts are a guess, and the simulated customer and reply labels are not included. Before the first full run, five scenarios are run in every setup to measure the real figure. The runner prints an estimate, and stops at a spending limit.
+This uses the SumoPod prices in [Architecture](ARCHITECTURE.md#model), so the total is about $6, or about $7 if the DeepSeek discount ends. The token counts are a guess, and the simulated customer and reply labels are not included. Before the first full run, five scenarios are run in every setup to measure the real figure. The runner prints an estimate, and stops at a spending limit.
 
 ## Keeping the numbers honest
 
