@@ -1,6 +1,6 @@
 # Architecture
 
-This is the intended design. It depends on how Medusa and Chatwoot behave. Those points are listed with their sources in [Upstream facts](UPSTREAM.md) (cited here as M1, C1, and so on) and are tested in stage 0 of the [roadmap](ROADMAP.md).
+This is the intended design. The read-only part (stage 1) is built; proposals, approval, and execution are not. It depends on how Medusa and Chatwoot behave. Those points are listed with their sources in [Upstream facts](UPSTREAM.md) (cited here as M1, C1, and so on) and are tested in stage 0 of the [roadmap](ROADMAP.md).
 
 ## Overview
 
@@ -60,7 +60,9 @@ If the message cannot be stored, the handler answers 500, which Chatwoot retries
 
 **Returning customers.** A verified customer who comes back continues an unresolved conversation (C11). If staff hold it, the agent stays silent until they resolve it. When a resolved conversation is reopened, the agent starts a new model history, so old turns are not carried along. Earlier proposals are still read from the database and the store.
 
-**One run at a time per conversation.** Customers often send several short messages. The worker locks the conversation, and a run covers every message received so far. Just before sending, the worker checks that the conversation is still `pending` and that no newer message has arrived. If staff took over, the reply is dropped. If there is a newer message, the loop continues with it.
+**One run at a time per conversation.** Customers often send several short messages. The worker locks the conversation, and a run covers every message received so far. Just before sending, the worker checks that the conversation is still `pending` and that no newer message has arrived. If staff took over, the reply is dropped. If there is a newer message, the reply is discarded and the run starts again with all of them, at most twice. A verified identity that differs from the previous message also starts a new history.
+
+**The first reply** of a history starts with a fixed line, added by code, that says it comes from an automated assistant and offers a person (R13).
 
 **Jobs live in PostgreSQL**, claimed with `SELECT ... FOR UPDATE SKIP LOCKED`. No separate queue is needed at this size.
 
@@ -111,7 +113,7 @@ The loop is written by hand:
 1. Build the context: system rules, conversation, and tool definitions.
 2. Call the model.
 3. While it asks for tools: validate the input, run the tool, add the result.
-4. Stop on a reply, a handoff, or the step or token limit. At a limit, hand off.
+4. Stop on a reply or at the step or time limit. At a limit, hand off. After the `handoff` tool, the model writes a last reply, and the service then opens the conversation.
 
 Tool errors go back to the model as messages. If the model asks for several tools at once, all results go back in one message.
 
@@ -125,13 +127,13 @@ Starting limits, to be adjusted after the first measurements:
 | Customer messages per conversation, since it was last resolved | 30 |
 | Customer messages per minute | 10 |
 | Time per run | 90 seconds |
-| Model spending per day, all conversations | Set before the demo is public |
+| Model spending per day, all conversations | Set before the demo is public; not built yet |
 
 When the model API is down or a limit is reached, the customer gets a fixed message and the conversation goes to staff (R12).
 
 ## Model
 
-All models are reached through [SumoPod](https://docs.sumopod.com/guides/ai/use-ai-in-app), an OpenAI-compatible gateway (D17 in [Decisions](DECISIONS.md)). There is one adapter: Chat Completions through the official TypeScript SDK (`openai`), with base URL `https://ai.sumopod.com/v1`. Changing the model means changing `MODEL_ID`.
+All models are reached through [SumoPod](https://docs.sumopod.com/guides/ai/use-ai-in-app), an OpenAI-compatible gateway (D17 in [Decisions](DECISIONS.md)). There is one [adapter](../src/agent/gateway.ts): Chat Completions through the official TypeScript SDK (`openai`), with base URL `https://ai.sumopod.com/v1`. Changing the model means changing `MODEL_ID`.
 
 | Role | Model ID | Input / cached input / output per million tokens |
 |---|---|---|
@@ -141,15 +143,15 @@ All models are reached through [SumoPod](https://docs.sumopod.com/guides/ai/use-
 
 Prices and model names were read from the SumoPod model list on 2026-12-22. Check them again before a run.
 
-`gpt-6-luna` supports tool calling in Chat Completions only with [`reasoning_effort: "none"`](https://developers.openai.com/api/docs/models/gpt-6-luna), so it runs without reasoning. Using its reasoning would need a second adapter for the Responses API.
+`gpt-6-luna` supports tool calling in Chat Completions only with [`reasoning_effort: "none"`](https://developers.openai.com/api/docs/models/gpt-6-luna), so the adapter sends that value for it, whatever `MODEL_EFFORT` says. `MODEL_EFFORT` is otherwise sent as `reasoning_effort`, and left out when empty. Using its reasoning would need a second adapter for the Responses API.
 
 `claude-haiku-5-5` [thinks by default](https://platform.claude.com/docs/en/models/haiku-5-5/overview), at medium effort, and thinking is billed as output. Anthropic charges five times as much for a request with a prompt [over 100,000 tokens](https://platform.claude.com/docs/en/about-claude/pricing). Anthropic's own [OpenAI-compatible endpoint](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk) ignores `strict` and `reasoning_effort` and has no prompt caching. Whether SumoPod uses that endpoint is not known, so `MODEL_EFFORT` may have no effect on this model.
 
-Not yet checked against SumoPod, for each of the three models: tool calls, the effect of `reasoning_effort`, strict schemas, and the reported cached token count.
+Checked against SumoPod on 2026-12-22 for each of the three models: tool calls over two steps, and a reported cached token count ([results](ROADMAP.md#stage-0-checks)). Not checked: whether `reasoning_effort` has an effect, and whether strict schemas are enforced.
 
 API points that shape the code:
 
-- Each adapter turns the provider's stop signal into one of: reply, tool calls, cut off, filtered, or failed. Only "tool calls" runs tools. The other problems retry the last request once, and otherwise hand over.
+- The adapter turns the provider's stop signal into one of: reply, tool calls, cut off, filtered, or failed. Only "tool calls" runs tools. The other problems retry the last request once, and otherwise hand over.
 - Tool arguments are not always valid JSON. Validate them against the schema before running a tool, also with strict mode on.
 - Strict tools need `additionalProperties: false` and every property listed in `required`. A gateway or model may ignore strict mode, so the schema check in code is the one that counts.
 - A conversation keeps one model, because stored responses can hold fields that only that model accepts.
@@ -181,7 +183,7 @@ It is server-rendered and has no design work in version 1. The list is the staff
 
 ## Tracing
 
-Every run, model call, tool call, and change of a proposal is stored in PostgreSQL ([tables](DATA_MODEL.md#tables)). One page shows the trace of a proposal from the customer's message to the refund. Secrets are never stored in a trace.
+Every run, model call, tool call, and change of a proposal is stored in PostgreSQL ([tables](DATA_MODEL.md#tables)). From stage 2, one page shows the trace of a proposal from the customer's message to the refund. Secrets are never stored in a trace.
 
 ## Stack
 
@@ -190,7 +192,11 @@ Every run, model call, tool call, and change of a proposal is stored in PostgreS
 - Chatwoot `v4.21.0-ce`, run locally with Docker Compose.
 - Medusa `2.25.1`, run with Node, with its database in Docker.
 
-The web framework, database library, and test runner are chosen at the start of stage 1.
+Chosen at the start of stage 1:
+
+- TypeScript is run directly by Node, with no build step. `tsc` only checks types.
+- Node's own HTTP server and test runner, so no web or test framework.
+- `pg` with plain SQL, and `zod` for tool input, webhook payloads, and settings.
 
 ## Configuration
 
@@ -203,28 +209,33 @@ The web framework, database library, and test runner are chosen at the start of 
 | `CHATWOOT_WIDGET_TOKEN`, `CHATWOOT_IDENTITY_KEY` | Shop page: showing the widget and signing the customer's identity |
 | `LLM_BASE_URL`, `MODEL_ID`, `MODEL_EFFORT` | Which gateway and model |
 | `SUMOPOD_API_KEY` | Model access |
-| `SESSION_SECRET` | Staff login |
+| `PORT`, `SHOP_PORT` | Where the service (4567) and the shop page (8000) listen |
+| `SESSION_SECRET` | Staff login, from stage 2 |
 
-The service checks all of them at startup and stops if one is missing. Secrets stay in a local `.env` file that is not committed.
+The service and the shop page check the ones they need at startup and stop if one is missing. `pnpm setup-env` writes them to a local `.env` file that is not committed.
 
 ## Testing
 
 | Level | Covers | Calls a model |
 |---|---|---|
 | Unit | Each row of the policy decision table, amounts, signature check | No |
-| Integration | Duplicate webhook, double approval, timeout before and after the refund, restart during a refund | No, uses a scripted model |
+| Integration | Duplicate webhook, staff takeover, newer message, change of identity; from stage 2 double approval, timeout before and after the refund, restart during a refund | No, uses a scripted model |
+| End to end | A visitor using the real widget, Chatwoot, and Medusa | Uses the model when a key is set, otherwise a stand-in |
 | Contract | Each fact in [Upstream facts](UPSTREAM.md) that safety depends on, against the running applications | No |
 | Evaluation | Behaviour of the whole agent, see the [evaluation plan](EVALUATION.md) | Yes |
 
 Timeouts are produced by a small proxy in front of Medusa that can drop a request before or after it is delivered.
 
-## Planned layout
+## Layout
 
 ```
 src/
-  chatwoot/  agent/  tools/  policy/  actions/  medusa/  approval/  trace/  jobs/
+  chatwoot/  agent/  tools/  medusa/  jobs/    built in stage 1
+  policy/  actions/  approval/  trace/         stage 2
 shop/        demo shop page with the chat widget
-eval/        scenarios, seed data, fault proxy, runner, reports
+scripts/     setup, seed data, and checks against the running applications
+test/        unit and integration tests
+eval/        stage 3: scenarios, fault proxy, runner, reports
 infra/       local Chatwoot and Medusa, with pinned versions
 docs/
 ```

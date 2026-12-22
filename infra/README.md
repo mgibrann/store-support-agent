@@ -1,4 +1,4 @@
-# Running Medusa and Chatwoot locally
+# Running locally
 
 For development only. These steps were worked out on macOS with Docker Desktop, and have not been repeated on a fresh clone.
 
@@ -50,7 +50,38 @@ set -a; . ./.env.admin; set +a
 cd app && npx medusa user -e "$MEDUSA_ADMIN_EMAIL" -p "$MEDUSA_ADMIN_PASSWORD"
 ```
 
-## Checks
+## Support agent (port 4567) and demo shop (http://localhost:8000)
+
+With both applications running, from the repository root:
+
+```sh
+pnpm install
+pnpm setup-env                # writes .env, and creates a secret API key in Medusa
+pnpm seed                     # adds the region, products, customers, and orders, once
+```
+
+Add a [SumoPod API key](https://docs.sumopod.com/guides/ai/create-api-key), ideally with a credit limit, after `SUMOPOD_API_KEY=` in `.env`. Then, in two terminals:
+
+```sh
+pnpm start                    # the agent; needs the key
+pnpm shop                     # the demo shop page
+```
+
+Open the shop page, sign in as one of the made-up customers, and ask about an order.
+
+## Tests and checks of the agent
+
+| Command | Needs | Does |
+|---|---|---|
+| `pnpm test` | The Postgres in `infra/medusa` | Unit and integration tests, with a scripted model |
+| `pnpm typecheck` | Nothing | Checks types |
+| `pnpm check:orders` | Medusa, seed data | A customer sees only their own orders |
+| `pnpm e2e` | Both applications, seed data, and `pnpm start` not running | Talks to the chat widget as a visitor. Uses the model if a key is set, otherwise a stand-in. |
+| `pnpm check:models` | The key | Calls each of the three models a few times, over two tool steps |
+
+`scripts/stage1/with-medusa.sh <command>` starts Medusa for one command and stops it afterwards.
+
+## Stage 0 checks
 
 From the repository root, with both applications running:
 
@@ -63,4 +94,4 @@ node scripts/stage0/chatwoot-delivery.mjs   # takes about a minute
 
 ## Stop
 
-`docker compose stop` in `infra/chatwoot` and in `infra/medusa`, and Ctrl+C for `pnpm dev`. The data is kept.
+`docker compose stop` in `infra/chatwoot` and in `infra/medusa`, and Ctrl+C for `pnpm dev`, `pnpm start`, and `pnpm shop`. The data is kept.
