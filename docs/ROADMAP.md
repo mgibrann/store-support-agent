@@ -1,0 +1,62 @@
+# Roadmap
+
+A stage is done when its exit check passes.
+
+| Stage | Work | Exit check |
+|---|---|---|
+| 0. Feasibility | Run Medusa and Chatwoot locally. Do a refund and receive a webhook by hand. | The checks below are done and these documents are corrected |
+| 1. Read only | Webhook handler, jobs, agent core, FAQ, order lookup, handoff, shop page | A verified customer asks for an order's status in the chat and gets the right answer. An unverified visitor gets general answers but no order data. |
+| 2. Refunds | Policy checks, proposals, approval page, executor, audit log, integration tests | One refund goes from chat to store after approval, a second attempt is blocked, and a timeout does not pay twice |
+| 3. Evaluation | Seed data, scenarios, runner, setups A to D | One command produces the comparison table |
+| 4. Hardening | Fix the failure causes found in stage 3 | New held-out results reported next to the earlier ones |
+| 5. Ship | Public demo with fake data and a spending limit, short video, write-up | A stranger can try a refund request |
+| 6. Retrieval | Help center, chunking, embeddings, search | A table compares retrieval methods with sending everything |
+| 7. Memory | Long conversations, memory across conversations | Memory is compared with no memory, and a planted memory changes no action |
+| 8. More actions | Cancellation, address change | Both work with approval, with their own scenarios |
+| 9. Multi-agent | Router, specialists, reviewer | A table compares them with one agent |
+| 10. Fine-tuning | Train a small local model to classify requests | A table compares it with three other methods |
+
+Stages 6 to 10 are described in [Learning tracks](LEARNING.md). Each is useful on its own, and the project can stop after any of them. A second store adapter (Shopify) is not scheduled.
+
+The project is worth showing after stage 2 and answers its main question after stage 3.
+
+## Stage 0 checks
+
+Reading the source code answered several questions, listed in [Upstream facts](UPSTREAM.md). **None of these has been tried on a running system yet.** A check is ticked only after it has been.
+
+### Can stop or change the project
+
+Do these first.
+
+- [x] An order can be paid with the test payment provider, captured, delivered, and refunded through the Admin API. *(2026-12-22, Medusa 2.25.1.)*
+- [x] Repeating a refund with the same idempotency key does not refund again, for a partial and for a full refund. *(2026-12-22. The repeated full refund was answered with HTTP 400, as M6 expected.)*
+- [x] The order response shows a refund's key and status. *(2026-12-22.)*
+- [x] An agent bot receives message webhooks with a valid signature. *(2026-12-22, Chatwoot 4.21.0.)*
+- [x] The webhook shows whether the contact passed identity validation, and an identifier without a valid hash is refused when validation is mandatory. *(2026-12-22.)*
+
+### Can change the design
+
+- [x] Chatwoot's timeout and retry behaviour matches C2 and C3. *(2026-12-22: a slow answer and a 503 were tried once, a 500 three times, and each ended with the conversation opened for staff.)*
+- [x] Medusa and Chatwoot run together on the development machine. *(2026-12-22: about 2.3 GB of memory, most of it Medusa's dev server and Chatwoot's two processes.)*
+- [x] An agent bot can post a private note and hand a conversation to staff. *(2026-12-22.)*
+- [ ] Staff can see a pending conversation and its private note without extra steps.
+- [ ] A line's price after discount and tax can be read from the order, and matches rule P5. *(The fields are there. The starter data has no tax and no discount, so the amounts are not tested.)*
+- [x] A past delivery date can be written with SQL, and Medusa shows it. *(2026-12-22, `fulfillment.delivered_at`.)*
+- [x] The database can be reset to a snapshot while Medusa keeps running. *(2026-12-22: 0.5 s with `DROP DATABASE ... WITH (FORCE)` and `CREATE DATABASE ... TEMPLATE`, with a small data set. Medusa logs connection errors and reconnects.)*
+- [ ] Medusa's [preview MCP plugin](https://www.npmjs.com/package/@medusajs/commerce-mcp-plugin) installs on the pinned version and works for setup A. If not, write a generic request tool.
+- [ ] A DeepSeek or OpenAI API key is available, with a spending limit.
+
+The result of each check is written down with the date and the version, here or in [Upstream facts](UPSTREAM.md).
+
+The starter's data uses euros and European countries. The store's own seed data, matching the [FAQ](FAQ.md), is written in stage 1.
+
+## Risks
+
+| Risk | Response |
+|---|---|
+| Chatwoot and Medusa are heavy to run, for reviewers and for the demo | The evaluation needs only Medusa. A video covers the rest if hosting is too expensive. |
+| The strongest model makes few mistakes, so setups A to D look alike | Report it as the finding. The cheaper comparison models may show a larger difference. |
+| The evaluation costs more than expected | Measure five scenarios first, and use a spending limit |
+| An upgrade changes behaviour that safety depends on | Pinned versions, and contract tests before upgrading |
+| Later stages spread the work thin and nothing gets finished | Stage 6 does not start before stage 5 is done. One stage at a time. |
+| Strangers misuse the demo | Limits per conversation and per day, bot protection, no real data, and automatic deletion |
