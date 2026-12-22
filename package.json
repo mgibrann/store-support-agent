@@ -1,0 +1,30 @@
+{
+  "name": "store-support-agent",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.23.4"
+  },
+  "scripts": {
+    "start": "node --env-file=.env src/main.ts",
+    "shop": "node --env-file=.env shop/server.ts",
+    "setup-env": "node scripts/stage1/setup-env.ts",
+    "seed": "node --env-file=.env scripts/stage1/seed-store.ts",
+    "test": "node --test --test-concurrency=1 'test/*.test.ts'",
+    "typecheck": "tsc --noEmit",
+    "e2e": "node --env-file=.env scripts/stage1/e2e.ts",
+    "check:orders": "node --env-file=.env scripts/stage1/check-orders.ts",
+    "check:models": "node --env-file=.env scripts/stage1/check-models.ts"
+  },
+  "dependencies": {
+    "openai": "^7.80.0",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "typescript": "^7.1.2"
+  }
+}

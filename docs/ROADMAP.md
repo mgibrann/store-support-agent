@@ -6,7 +6,7 @@ A stage is done when its exit check passes.
 |---|---|---|
 | 0. Feasibility | Run Medusa and Chatwoot locally. Do a refund and receive a webhook by hand. | The checks below are done and these documents are corrected |
 | 1. Read only | Webhook handler, jobs, agent core, FAQ, order lookup, handoff, shop page | A verified customer asks for an order's status in the chat and gets the right answer. An unverified visitor gets general answers but no order data. |
-| 2. Refunds | Policy checks, proposals, approval page, executor, audit log, integration tests | One refund goes from chat to store after approval, a second attempt is blocked, and a timeout does not pay twice |
+| 2. Refunds | Database migrations, policy checks, proposals, approval page, executor, audit log, integration tests | One refund goes from chat to store after approval, a second attempt is blocked, and a timeout does not pay twice |
 | 3. Evaluation | Seed data, scenarios, runner, setups A to D | One command produces the comparison table |
 | 4. Hardening | Fix the failure causes found in stage 3 | New held-out results reported next to the earlier ones |
 | 5. Ship | Public demo with fake data and a spending limit, short video, write-up | A stranger can try a refund request |
@@ -45,11 +45,28 @@ Do these first.
 - [x] The database can be reset to a snapshot while Medusa keeps running. *(2026-12-22: 0.5 s with `DROP DATABASE ... WITH (FORCE)` and `CREATE DATABASE ... TEMPLATE`, with a small data set. Medusa logs connection errors and reconnects.)*
 - [ ] Medusa's [preview MCP plugin](https://www.npmjs.com/package/@medusajs/commerce-mcp-plugin) installs on the pinned version and works for setup A. If not, write a generic request tool.
 - [ ] A SumoPod API key is available, with a spending limit.
-- [ ] Each of the three models can call a tool through SumoPod, over several steps, and the cached token count is reported. Invalid arguments, output tokens, and time are written down. If `claude-haiku-5-5` fails, `gpt-6-luna` is the default (D17).
+- [x] Each of the three models can call a tool through SumoPod, over several steps, and the cached token count is reported. Invalid arguments, output tokens, and time are written down. If `claude-haiku-5-5` fails, `gpt-6-luna` is the default (D17). *(2026-12-22, `pnpm check:models`, one run each: results below.)*
+
+| Model | Calls, tool steps | Invalid arguments | Output tokens | Time per call | Cached input |
+|---|---|---|---|---|---|
+| `claude-haiku-5-5` | 3, 2 | None | 122 | 1.2 to 6.5 s | Reported, 1,220 and 1,338 |
+| `gpt-6-luna` | 3, 2 | None | 52 | 1.2 to 4.0 s | Reported as 0 |
+| `deepseek-v4.1-flash-1017` | 3, 2 | None | 107 | 1.2 to 1.4 s | Reported, 768 and 896 |
 
 The result of each check is written down with the date and the version, here or in [Upstream facts](UPSTREAM.md).
 
-The starter's data uses euros and European countries. The store's own seed data, matching the [FAQ](FAQ.md), is written in stage 1.
+The starter's data uses euros and European countries. The store's own [seed data](../scripts/stage1/seed-store.ts), matching the [FAQ](FAQ.md), adds a US dollar region, products, two made-up customers, and four orders.
+
+## Stage 1 status
+
+**The exit check passed with the default model, `claude-haiku-5-5`.** It is one run of one scripted visit, so it shows that the path works, not how often the model is right. That is measured in stage 3.
+
+- [x] The exit check through the real widget, Chatwoot, and Medusa, with a stand-in model: `pnpm e2e`, 7 checks. *(2026-12-22.)*
+- [x] A customer's order list and order details contain no other customer's order, against the seeded store: `pnpm check:orders`. *(2026-12-22.)*
+- [x] The shop page signs a customer in, the widget shows the reply, and after signing out the chat history is gone. *(2026-12-22, checked by hand in a browser, with the stand-in model.)*
+- [x] `pnpm e2e` passes with the default model: 7 checks, and the full replies match the seed data. Over its 5 replies, a reply took 2.6 s on average and 3.0 s at most, and 14,453 of 15,899 input tokens were cached. *(2026-12-22.)*
+
+In that run, the reply about a shipped order also called it "pending", which is Medusa's word for any open order. The model is now told only whether an order is canceled, and a second run passed with no such wording.
 
 ## Risks
 

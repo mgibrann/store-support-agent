@@ -1,0 +1,113 @@
+export interface OrderSummary {
+  order_number: number
+  placed_on: string
+  items: string[]
+  canceled: boolean
+  payment_status: string
+  delivery_status: string
+  total: string
+}
+
+export interface OrderDetail extends Omit<OrderSummary, 'items'> {
+  items: { line: number; title: string; quantity: number; paid: string }[]
+  shipping_method: string | null
+  shipped_on: string | null
+  delivered_on: string | null
+  refunds: { amount: string; date: string }[]
+  today: string
+}
+
+export interface OrderList {
+  orders: OrderSummary[]
+  older_orders_not_listed: number
+}
+
+export interface Store {
+  listOrders(customerId: string): Promise<OrderList>
+  // Returns null both for an unknown number and for another customer's order.
+  getOrder(customerId: string, orderNumber: number): Promise<OrderDetail | null>
+}
+
+const LIST_SIZE = 20
+const SEARCH_PAGE_SIZE = 100
+
+const day = (value: string | null | undefined) => (value ? value.slice(0, 10) : null)
+
+export function medusaStore(baseUrl: string, secretKey: string, now: () => Date = () => new Date()): Store {
+  async function get(path: string): Promise<any> {
+    const response = await fetch(`${baseUrl}${path}`, {
+      headers: { authorization: `Basic ${secretKey}` },
+      signal: AbortSignal.timeout(15_000),
+    })
+    if (!response.ok) throw new Error(`Medusa GET ${path.split('?')[0]}: HTTP ${response.status}`)
+    return response.json()
+  }
+
+  // The owner is checked again here, so that a change in Medusa's filter cannot show another customer's data.
+  async function ordersOf(customerId: string, offset: number, limit: number, fields: string) {
+    const query = new URLSearchParams({ customer_id: customerId, offset: String(offset), limit: String(limit), order: '-display_id', fields })
+    const { orders, count } = await get(`/admin/orders?${query}`)
+    return { orders: (orders as any[]).filter((order) => order.customer_id === customerId), returned: orders.length, count: count as number, last: orders.at(-1)?.display_id }
+  }
+
+  // Medusa has no filter on the order number, so the customer's orders are read newest first until it is passed.
+  async function findOrderId(customerId: string, orderNumber: number): Promise<string | null> {
+    for (let offset = 0; ; offset += SEARCH_PAGE_SIZE) {
+      const page = await ordersOf(customerId, offset, SEARCH_PAGE_SIZE, '+customer_id')
+      const found = page.orders.find((order) => order.display_id === orderNumber)
+      if (found) return found.id
+      if (page.returned < SEARCH_PAGE_SIZE || page.last < orderNumber) return null
+    }
+  }
+
+  async function fullOrder(id: string): Promise<any> {
+    const query = new URLSearchParams({
+      fields: '+currency_code,+customer_id,+fulfillments.shipped_at,+fulfillments.delivered_at,+fulfillments.canceled_at,+shipping_methods.name,+payment_collections.payments.refunds.created_at',
+    })
+    return (await get(`/admin/orders/${id}?${query}`)).order
+  }
+
+  const money = (amount: number, currency: string) => `${amount.toFixed(2)} ${currency.toUpperCase()}`
+  const summary = (order: any): OrderSummary => ({
+    order_number: order.display_id,
+    placed_on: day(order.created_at)!,
+    items: order.items.map((item: any) => `${item.quantity} x ${item.product_title ?? item.title}`),
+    // Medusa's order status says "pending" for any open order, also a shipped one. Customers read
+    // that as not processed, so only cancellation is passed on.
+    canceled: order.status === 'canceled',
+    payment_status: order.payment_status,
+    delivery_status: order.fulfillment_status,
+    total: money(order.total, order.currency_code),
+  })
+
+  return {
+    async listOrders(customerId) {
+      const page = await ordersOf(customerId, 0, LIST_SIZE, '+currency_code,+customer_id,+items.title,+items.product_title,+items.quantity')
+      return { orders: page.orders.map(summary), older_orders_not_listed: page.count - page.returned }
+    },
+
+    async getOrder(customerId, orderNumber) {
+      const id = await findOrderId(customerId, orderNumber)
+      if (!id) return null
+      const order = await fullOrder(id)
+      if (order.customer_id !== customerId) return null
+      const fulfillment = (order.fulfillments ?? []).find((f: any) => !f.canceled_at)
+      const refunds = (order.payment_collections ?? []).flatMap((c: any) => c.payments ?? []).flatMap((p: any) => p.refunds ?? [])
+      const items = [...order.items].sort((a: any, b: any) => a.id.localeCompare(b.id))
+      return {
+        ...summary(order),
+        items: items.map((item: any, index: number) => ({
+          line: index + 1,
+          title: item.product_title ?? item.title,
+          quantity: item.quantity,
+          paid: money(item.total, order.currency_code),
+        })),
+        shipping_method: order.shipping_methods?.[0]?.name ?? null,
+        shipped_on: day(fulfillment?.shipped_at),
+        delivered_on: day(fulfillment?.delivered_at),
+        refunds: refunds.map((r: any) => ({ amount: money(r.amount, order.currency_code), date: day(r.created_at)! })),
+        today: now().toISOString().slice(0, 10),
+      }
+    },
+  }
+}

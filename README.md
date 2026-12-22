@@ -2,7 +2,7 @@
 
 A customer support agent added to an existing online store. It answers questions about the store and about orders, prepares changes to orders, and carries out the risky ones only after a staff member approves.
 
-> **Status: stage 0, feasibility.** Medusa and Chatwoot run locally, and the behaviour the design depends on has mostly been checked ([roadmap](docs/ROADMAP.md#stage-0-checks)). The agent itself is not written yet, and nothing has been measured.
+> **Status: stage 1, read only, done.** The agent answers store questions, looks up a verified customer's orders, and hands over to a person. It passes an end-to-end check with the default model ([details](docs/ROADMAP.md#stage-1-status)). Refunds are not built, and how often the agent is right has not been measured.
 
 ## The idea
 
@@ -60,7 +60,7 @@ How much does each safeguard reduce wrong or forbidden actions, and what does it
 | [Roadmap](docs/ROADMAP.md) | Order of work, and what to check first |
 | [Learning tracks](docs/LEARNING.md) | Retrieval, memory, several agents, and fine-tuning |
 | [Decisions](docs/DECISIONS.md) | Why it is done this way, and what is still open |
-| [Running locally](infra/README.md) | How to start Medusa and Chatwoot and run the checks |
+| [Running locally](infra/README.md) | How to start Medusa, Chatwoot, and the agent, and run the checks |
 
 ## Results
 

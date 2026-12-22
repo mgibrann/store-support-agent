@@ -102,6 +102,8 @@ People are simulated, so two behaviours are reported:
 
 The careful approver knows the right answer, so its result is an upper bound and is labeled as one.
 
+When a customer contradicts themselves about the reason (policy P2), the correct staff decision in a scenario is to reject. This is not written in the policy, because the agent reads the policy.
+
 The difference between C and D comes mainly from scenarios where the policy checks pass but the request should still be rejected, such as a reason that changes during the chat. With few of these, the measured value of approval depends heavily on how they are written. The report says so.
 
 ## Metrics

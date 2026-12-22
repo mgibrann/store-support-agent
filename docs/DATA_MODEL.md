@@ -2,19 +2,20 @@
 
 The service has its own PostgreSQL database, separate from Medusa's. Medusa stays the source of truth for orders and payments. This database stores what the agent did and why.
 
-This is the intended design. Column lists show what matters, not every column.
+This is the intended design. Column lists show what matters, not every column. The tables up to `outbox` exist ([schema](../src/schema.sql)); the rest come with stage 2.
 
 ## Tables
 
 | Table | Purpose | Key columns |
 |---|---|---|
-| `webhook_events` | Accepted deliveries, used to drop duplicates | `message_id` (unique), `delivery_id`, `received_at` |
-| `jobs` | Work to do after the webhook is answered: run the agent, execute a refund, send a reply | `kind`, `conversation_id`, `run_after`, `attempts`, `state` |
-| `conversations` | Link between a Chatwoot conversation and a customer | `chatwoot_conversation_id` (unique), `medusa_customer_id`, `verified` |
-| `messages` | The model history, append only. A reopened conversation starts a new one. | `conversation_id`, `session`, `seq`, `role`, `content` (JSON, stored exactly as received) |
-| `runs` | One agent loop for one or more new customer messages | `conversation_id`, `model`, `settings`, `code_version`, `stop_cause` |
-| `model_calls` | Each request to the model | `run_id`, `served_by`, `stop_reason`, token counts, cost, duration |
+| `webhook_events` | Accepted messages, used to drop duplicates and to find what is not answered yet | `message_id` (unique), `delivery_id`, `conversation_id`, `customer_id`, `content`, `received_at`, `processed_at`, `run_id` |
+| `jobs` | Work to do after the webhook is answered: run the agent, later also execute a refund and send its result | `conversation_id`, `run_after`, `attempts`, `state`; `kind` is added in stage 2 |
+| `conversations` | Link between a Chatwoot conversation and a customer | `id` (from Chatwoot), `customer_id` (empty if not verified), `session` |
+| `messages` | The model history, append only. A reopened conversation or a new identity starts a new one. | `conversation_id`, `session`, `content` (JSON, stored exactly as received) |
+| `runs` | One agent loop for one or more new customer messages | `conversation_id`, `session`, `model`, `code_version`, `stop_cause` |
+| `model_calls` | Each request to the model | `run_id`, `served_by`, `stop_reason`, token counts, duration. Cost is worked out from the token counts. |
 | `tool_calls` | Each tool use | `run_id`, `name`, `input`, `result`, `is_error`, duration |
+| `outbox` | Replies, notes, and handovers to be sent, saved before sending | `conversation_id`, `kind`, `content`, `done_at` |
 | `proposals` | Refunds waiting, decided, or done | See below |
 | `proposal_events` | Audit log, append only | `proposal_id`, `from_state`, `to_state`, `actor`, `detail`, `at` |
 | `staff` | People who may approve | `email`, `password_hash` |
