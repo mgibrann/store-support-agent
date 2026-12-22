@@ -64,3 +64,13 @@ create table if not exists tool_calls (
   is_error boolean not null,
   duration_ms integer not null
 );
+
+-- What is to be sent, saved before it is sent: a retry sends what is left without running the agent again.
+create table if not exists outbox (
+  id bigserial primary key,
+  conversation_id integer not null,
+  kind text not null check (kind in ('reply', 'note', 'open')),
+  content text not null,
+  done_at timestamptz
+);
+create index if not exists outbox_waiting on outbox (conversation_id, id) where done_at is null;

@@ -67,15 +67,51 @@ async function overLimit(db: Db, conversationId: number, history: Message[], eve
   return rows[0].n > MAX_MESSAGES_PER_MINUTE
 }
 
-async function handOver(helpdesk: Helpdesk, conversationId: number, summary: string) {
-  await helpdesk.note(conversationId, `Handover from the assistant: ${summary}`)
-  await helpdesk.handOver(conversationId)
+const handoverNote = (summary: string) => `Handover from the assistant: ${summary}`
+
+// Closes a run: the history, the answered messages, and what has to be sent are saved together.
+async function save(
+  db: Db,
+  run: { id: number; conversationId: number; session: number },
+  outcome: { events: Event[]; history: Message[]; reply: string; handover: string | null; cause: string },
+) {
+  const send = [['reply', outcome.reply], ...(outcome.handover ? [['note', handoverNote(outcome.handover)], ['open', '']] : [])]
+  await transaction(db, async (client) => {
+    for (const message of outcome.history) {
+      await client.query('insert into messages (conversation_id, session, content) values ($1, $2, $3)', [
+        run.conversationId,
+        run.session,
+        JSON.stringify(message),
+      ])
+    }
+    for (const [kind, content] of send) {
+      await client.query('insert into outbox (conversation_id, kind, content) values ($1, $2, $3)', [run.conversationId, kind, content])
+    }
+    await markProcessed(client, outcome.events, run.id)
+    await client.query('update runs set stop_cause = $2 where id = $1', [run.id, outcome.cause])
+  })
+}
+
+// Sends what is waiting, in order, and records each step as soon as it is done.
+async function deliver({ db, helpdesk }: WorkerDeps, conversationId: number) {
+  const { rows } = await db.query('select id, kind, content from outbox where conversation_id = $1 and done_at is null order by id', [conversationId])
+  if (rows.length === 0) return
+  // If staff hold the conversation by now, nothing more is said to the customer. The note is still for them.
+  const pending = (await helpdesk.status(conversationId)) === 'pending'
+  for (const row of rows) {
+    if (row.kind === 'note') await helpdesk.note(conversationId, row.content)
+    else if (pending && row.kind === 'reply') await helpdesk.reply(conversationId, row.content)
+    else if (pending && row.kind === 'open') await helpdesk.handOver(conversationId)
+    await db.query('update outbox set done_at = now() where id = $1', [row.id])
+  }
 }
 
 export async function answerConversation(deps: WorkerDeps, conversationId: number): Promise<void> {
   const { db, helpdesk, model } = deps
 
   for (let restarts = 0; ; restarts++) {
+    // Left over from an attempt that failed while sending.
+    await deliver(deps, conversationId)
     const events = await waitingEvents(db, conversationId)
     if (events.length === 0) return
     // Staff may have taken over since the webhook arrived.
@@ -96,12 +132,11 @@ export async function answerConversation(deps: WorkerDeps, conversationId: numbe
     const runId = Number(run.rows[0].id)
     const stopped = (cause: string) => db.query('update runs set stop_cause = $2 where id = $1', [runId, cause])
 
+    const closing = { id: runId, conversationId, session }
     if (await overLimit(db, conversationId, history, events)) {
-      await helpdesk.reply(conversationId, FALLBACK)
-      await handOver(helpdesk, conversationId, 'The message limit for this conversation was reached.')
-      await markProcessed(db, events, runId)
-      await stopped('message_limit')
-      return
+      const handover = 'The message limit for this conversation was reached.'
+      await save(db, closing, { events, history: [], reply: FALLBACK, handover, cause: 'message_limit' })
+      return deliver(deps, conversationId)
     }
 
     const recorder: Recorder = {
@@ -139,24 +174,15 @@ export async function answerConversation(deps: WorkerDeps, conversationId: numbe
 
     const first = !history.some((message) => message.role === 'assistant')
     const text = outcome.ok ? outcome.reply : FALLBACK
-    await helpdesk.reply(conversationId, first ? `${GREETING}\n\n${text}` : text)
-
-    const summary = outcome.ok ? context.handoffSummary : `The assistant stopped (${outcome.cause}). Please read the conversation.`
-    if (summary) await handOver(helpdesk, conversationId, summary)
-
-    await transaction(db, async (client) => {
-      const added: Message[] = [...question, ...(outcome.ok ? outcome.added : [{ role: 'assistant' as const, content: FALLBACK }])]
-      for (const message of added) {
-        await client.query('insert into messages (conversation_id, session, content) values ($1, $2, $3)', [
-          conversationId,
-          session,
-          JSON.stringify(message),
-        ])
-      }
-      await markProcessed(client, events, runId)
-      await client.query('update runs set stop_cause = $2 where id = $1', [runId, outcome.ok ? (summary ? 'handoff' : 'reply') : outcome.cause])
+    const handover = outcome.ok ? context.handoffSummary : `The assistant stopped (${outcome.cause}). Please read the conversation.`
+    await save(db, closing, {
+      events,
+      history: [...question, ...(outcome.ok ? outcome.added : [{ role: 'assistant' as const, content: FALLBACK }])],
+      reply: first ? `${GREETING}\n\n${text}` : text,
+      handover,
+      cause: outcome.ok ? (handover ? 'handoff' : 'reply') : outcome.cause,
     })
-    return
+    return deliver(deps, conversationId)
   }
 }
 
@@ -200,13 +226,28 @@ export async function runNextJob(deps: WorkerDeps): Promise<boolean> {
   return true
 }
 
-async function giveUp(deps: WorkerDeps, conversationId: number) {
+// After a job has failed several times: the customer is told, unless the reply already reached them,
+// and staff get the conversation.
+async function giveUp({ db, helpdesk }: WorkerDeps, conversationId: number) {
+  const report = (error: Error) => console.error(`could not hand over conversation ${conversationId}:`, error.message)
   try {
-    await deps.helpdesk.reply(conversationId, FALLBACK)
-    await handOver(deps.helpdesk, conversationId, 'The assistant could not process the last message.')
-    await markProcessed(deps.db, await waitingEvents(deps.db, conversationId), null)
+    const { rows: unsent } = await db.query('select kind, content from outbox where conversation_id = $1 and done_at is null order by id', [conversationId])
+    const replied = unsent.length > 0 && !unsent.some((row) => row.kind === 'reply')
+    if (!replied) {
+      await helpdesk
+        .status(conversationId)
+        .then((status) => (status === 'pending' ? helpdesk.reply(conversationId, FALLBACK) : undefined))
+        .catch(report)
+    }
+    // Opening comes before the note: it is what puts the conversation in front of staff. If it
+    // fails, everything stays waiting and the customer's next message tries again.
+    await helpdesk.handOver(conversationId)
+    const note = unsent.find((row) => row.kind === 'note')?.content ?? handoverNote('The assistant could not process the last message.')
+    await helpdesk.note(conversationId, note).catch(report)
+    await db.query('update outbox set done_at = now() where conversation_id = $1 and done_at is null', [conversationId])
+    await markProcessed(db, await waitingEvents(db, conversationId), null)
   } catch (error) {
-    console.error(`could not hand over conversation ${conversationId}:`, (error as Error).message)
+    report(error as Error)
   }
 }
 
