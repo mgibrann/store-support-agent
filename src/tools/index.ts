@@ -27,9 +27,9 @@ async function sections(file: string): Promise<string> {
 
 export const TOOLS: Record<string, Tool> = {
   list_my_orders: {
-    description: "The signed-in customer's recent orders, newest first. Use it when the customer asks about an order.",
+    description: "The signed-in customer's newest orders. Use it when the customer asks about an order. Older ones are only counted, and can be read with get_order by their number.",
     input: nothing,
-    run: async (_input, { store, customerId }) => (customerId ? { orders: await store.listOrders(customerId) } : NOT_VERIFIED),
+    run: async (_input, { store, customerId }) => (customerId ? store.listOrders(customerId) : NOT_VERIFIED),
   },
   get_order: {
     description: 'Items, delivery, payment, and refunds of one of the customer\'s orders, by its order number.',

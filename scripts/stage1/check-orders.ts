@@ -9,8 +9,8 @@ const { customers } = (await response.json()) as { customers: { id: string; emai
 const id = (name: string) => customers.find((customer) => customer.email === `${name}@demo.example`)!.id
 const store = medusaStore(url, key)
 
-const andi = await store.listOrders(id('andi'))
-const sari = await store.listOrders(id('sari'))
+const { orders: andi } = await store.listOrders(id('andi'))
+const { orders: sari } = await store.listOrders(id('sari'))
 console.log(JSON.stringify({ andi, sari }, null, 1))
 const andiNumbers = andi.map((order) => order.order_number)
 for (const order of sari) {

@@ -12,7 +12,7 @@ const models = process.argv.length > 2 ? process.argv.slice(2) : ['claude-haiku-
 
 const order = { order_number: 7, placed_on: '2026-01-02', canceled: false, payment_status: 'captured', delivery_status: 'shipped', total: '39.00 USD' }
 const store: Store = {
-  listOrders: async () => [{ ...order, items: ['1 x Desk Lamp'] }],
+  listOrders: async () => ({ orders: [{ ...order, items: ['1 x Desk Lamp'] }], older_orders_not_listed: 0 }),
   getOrder: async () => ({ ...order, items: [{ line: 1, title: 'Desk Lamp', quantity: 1, paid: '34.00 USD' }], shipping_method: 'Express', shipped_on: '2026-01-03', delivered_on: null, refunds: [], today: '2026-01-04' }),
 }
 

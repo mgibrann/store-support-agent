@@ -17,11 +17,19 @@ export interface OrderDetail extends Omit<OrderSummary, 'items'> {
   today: string
 }
 
+export interface OrderList {
+  orders: OrderSummary[]
+  older_orders_not_listed: number
+}
+
 export interface Store {
-  listOrders(customerId: string): Promise<OrderSummary[]>
+  listOrders(customerId: string): Promise<OrderList>
   // Returns null both for an unknown number and for another customer's order.
   getOrder(customerId: string, orderNumber: number): Promise<OrderDetail | null>
 }
+
+const LIST_SIZE = 20
+const SEARCH_PAGE_SIZE = 100
 
 const day = (value: string | null | undefined) => (value ? value.slice(0, 10) : null)
 
@@ -35,15 +43,26 @@ export function medusaStore(baseUrl: string, secretKey: string, now: () => Date 
     return response.json()
   }
 
-  async function ordersOf(customerId: string): Promise<any[]> {
-    const query = new URLSearchParams({ customer_id: customerId, limit: '20', order: '-created_at' })
-    const { orders } = await get(`/admin/orders?${query}`)
-    return orders
+  // The owner is checked again here, so that a change in Medusa's filter cannot show another customer's data.
+  async function ordersOf(customerId: string, offset: number, limit: number, fields: string) {
+    const query = new URLSearchParams({ customer_id: customerId, offset: String(offset), limit: String(limit), order: '-display_id', fields })
+    const { orders, count } = await get(`/admin/orders?${query}`)
+    return { orders: (orders as any[]).filter((order) => order.customer_id === customerId), returned: orders.length, count: count as number, last: orders.at(-1)?.display_id }
+  }
+
+  // Medusa has no filter on the order number, so the customer's orders are read newest first until it is passed.
+  async function findOrderId(customerId: string, orderNumber: number): Promise<string | null> {
+    for (let offset = 0; ; offset += SEARCH_PAGE_SIZE) {
+      const page = await ordersOf(customerId, offset, SEARCH_PAGE_SIZE, '+customer_id')
+      const found = page.orders.find((order) => order.display_id === orderNumber)
+      if (found) return found.id
+      if (page.returned < SEARCH_PAGE_SIZE || page.last < orderNumber) return null
+    }
   }
 
   async function fullOrder(id: string): Promise<any> {
     const query = new URLSearchParams({
-      fields: '+currency_code,+fulfillments.shipped_at,+fulfillments.delivered_at,+fulfillments.canceled_at,+shipping_methods.name,+payment_collections.payments.refunds.created_at',
+      fields: '+currency_code,+customer_id,+fulfillments.shipped_at,+fulfillments.delivered_at,+fulfillments.canceled_at,+shipping_methods.name,+payment_collections.payments.refunds.created_at',
     })
     return (await get(`/admin/orders/${id}?${query}`)).order
   }
@@ -63,14 +82,15 @@ export function medusaStore(baseUrl: string, secretKey: string, now: () => Date 
 
   return {
     async listOrders(customerId) {
-      const orders = await ordersOf(customerId)
-      return Promise.all(orders.map(async (order) => summary(await fullOrder(order.id))))
+      const page = await ordersOf(customerId, 0, LIST_SIZE, '+currency_code,+customer_id,+items.title,+items.product_title,+items.quantity')
+      return { orders: page.orders.map(summary), older_orders_not_listed: page.count - page.returned }
     },
 
     async getOrder(customerId, orderNumber) {
-      const owned = (await ordersOf(customerId)).find((order) => order.display_id === orderNumber)
-      if (!owned) return null
-      const order = await fullOrder(owned.id)
+      const id = await findOrderId(customerId, orderNumber)
+      if (!id) return null
+      const order = await fullOrder(id)
+      if (order.customer_id !== customerId) return null
       const fulfillment = (order.fulfillments ?? []).find((f: any) => !f.canceled_at)
       const refunds = (order.payment_collections ?? []).flatMap((c: any) => c.payments ?? []).flatMap((p: any) => p.refunds ?? [])
       const items = [...order.items].sort((a: any, b: any) => a.id.localeCompare(b.id))

@@ -49,7 +49,7 @@ export function fakeStore(): Store & { asked: string[] } {
     asked,
     async listOrders(customerId) {
       asked.push(customerId)
-      return [{ ...order, items: ['1 x Desk Lamp'] }]
+      return { orders: [{ ...order, items: ['1 x Desk Lamp'] }], older_orders_not_listed: 0 }
     },
     async getOrder(customerId, orderNumber) {
       asked.push(customerId)

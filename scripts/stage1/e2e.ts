@@ -75,8 +75,8 @@ const response = await fetch(`${config.MEDUSA_URL}/admin/customers?q=demo.exampl
 const { customers } = (await response.json()) as { customers: { id: string; email: string }[] }
 const id = (name: string) => customers.find((customer) => customer.email === `${name}@demo.example`)!.id
 const store = medusaStore(config.MEDUSA_URL, config.MEDUSA_SECRET_KEY)
-const own = (await store.listOrders(id('andi'))).find((order) => order.delivery_status === 'shipped')!
-const other = (await store.listOrders(id('sari')))[0]!
+const own = (await store.listOrders(id('andi'))).orders.find((order) => order.delivery_status === 'shipped')!
+const other = (await store.listOrders(id('sari'))).orders[0]!
 
 console.log(`Model: ${model.name}\n`)
 const stop = await startService({ ...config, DATABASE_URL: config.DATABASE_URL.replace(/\/[^/]+$/, '/support_agent_e2e') }, model)
