@@ -33,11 +33,12 @@ export function staffAuth(db: Queryable, secret: string, now: () => Date) {
   return {
     async signIn(email: string, password: string): Promise<{ session: string } | 'wrong' | 'too_many'> {
       const key = email.trim().toLowerCase()
-      const recent = (failures.get(key) ?? []).filter((at) => at > now().getTime() - FAILURE_WINDOW_MS)
+      const since = now().getTime() - FAILURE_WINDOW_MS
+      const recent = (failures.get(key) ?? []).filter((at) => at > since)
       if (recent.length >= MAX_FAILURES) return 'too_many'
       const { rows } = await db.query('select id, password_hash from staff where email = $1', [key])
       if (!(await passwordMatches(password, rows[0]?.password_hash ?? (await nobody))) || !rows[0]) {
-        if (failures.size > 1000) failures.clear()
+        for (const [other, times] of failures) if (times.at(-1)! <= since) failures.delete(other)
         failures.set(key, [...recent, now().getTime()])
         return 'wrong'
       }

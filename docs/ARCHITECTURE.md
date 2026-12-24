@@ -182,7 +182,7 @@ Medusa's role-based access, SSO, and audit logs are [Enterprise features](https:
 
 One list of waiting proposals and one page per proposal, served by the same process on its own port. The page shows the order line, the computed amount, the delivery date, the result of each policy check against the store at that moment, the customer's own messages, a link to the conversation, the audit log, and the model and tool calls behind the request. Staff approve, or reject with a reason. The approve button is missing when a check fails or the store cannot be read.
 
-Staff accounts are in this service's own table, with passwords hashed by scrypt, and are added with `pnpm staff:add <email>`. A session is a signed cookie that lasts 8 hours. Five wrong passwords block an address for a minute.
+Staff accounts are in this service's own table, with passwords hashed by scrypt, and are added with `pnpm staff:add <email>`. A session is a signed cookie that lasts 8 hours. Signing out removes it from the browser, but a copy made before that keeps working until it expires. That is accepted while the page listens on this computer only. Five wrong passwords block an address for a minute.
 
 It is server-rendered and has no design work in version 1. The list is the staff's work queue; the private note in Chatwoot is only a pointer.
 

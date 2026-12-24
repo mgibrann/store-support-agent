@@ -128,6 +128,7 @@ test('approval: sign-in is limited, ends after 8 hours, and does not lead to ano
   assert.equal((await signIn(PASSWORD, '//evil.test')).location, '/')
   const { session } = await signedIn()
   for (let i = 0; i < 5; i++) assert.equal((await signIn('wrong')).status, 401)
+  for (let i = 0; i < 5; i++) await open('/login', '', { email: `other${i}@shop.example`, password: 'wrong' })
   assert.equal((await signIn()).status, 429)
   clock.now = new Date(NOW.getTime() + 61_000)
   assert.equal((await signIn()).status, 303)
