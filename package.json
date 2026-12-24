@@ -11,9 +11,11 @@
     "shop": "node --env-file=.env shop/server.ts",
     "setup-env": "node scripts/stage1/setup-env.ts",
     "seed": "node --env-file=.env scripts/stage1/seed-store.ts",
-    "test": "node --test --test-concurrency=1 'test/*.test.ts'",
+    "test": "node --test 'test/*.test.ts'",
     "typecheck": "tsc --noEmit",
+    "staff:add": "node --env-file=.env scripts/stage2/add-staff.ts",
     "e2e": "node --env-file=.env scripts/stage1/e2e.ts",
+    "e2e:refunds": "node --env-file=.env scripts/stage2/e2e.ts",
     "check:orders": "node --env-file=.env scripts/stage1/check-orders.ts",
     "check:models": "node --env-file=.env scripts/stage1/check-models.ts"
   },

@@ -16,6 +16,9 @@ export function standIn(): Model {
       const last = messages.at(-1)!
       if (last.role === 'user') {
         const order = /order (\d+)/i.exec(last.content)
+        if (order && /refund/i.test(last.content)) {
+          return call('propose_refund', { order_number: Number(order[1]), line: 1, quantity: 1, reason: 'damaged', customer_words: last.content })
+        }
         if (order) return call('get_order', { order_number: Number(order[1]) })
         if (/person/i.test(last.content)) return call('handoff', { summary: 'The customer asked for a person.' })
         return call('get_faq', {})
@@ -24,6 +27,7 @@ export function standIn(): Model {
       const tool = asked?.role === 'assistant' ? asked.tool_calls![0]!.function.name : ''
       const result = (last as { content: string }).content
       if (tool === 'get_faq') return reply(result.split('\n').find((line) => line.includes('5.00 USD')) ?? 'not in the FAQ')
+      if (tool === 'propose_refund') return reply(JSON.parse(result).explanation ?? result)
       if (tool === 'handoff') return reply('A member of our team will take over.')
       const order = JSON.parse(result)
       if (order.error === 'not_verified') return reply('Please sign in so I can check your order.')
