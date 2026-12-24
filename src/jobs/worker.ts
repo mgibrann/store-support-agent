@@ -3,6 +3,10 @@ import type { Message, Model } from '../agent/types.ts'
 import type { Helpdesk } from '../chatwoot/client.ts'
 import { discardUnsent, transaction, type Db } from '../db.ts'
 import type { Store } from '../medusa/client.ts'
+import { MAINTENANCE_INTERVAL_MS, runMaintenance } from './maintenance.ts'
+import { executeRefund } from '../actions/execute.ts'
+import { describeAmount, reviewNote, STATE_FOR_MODEL } from '../actions/messages.ts'
+import { insertProposal, proposalsForOrder, type ProposalDraft } from '../actions/proposals.ts'
 import type { ToolContext } from '../tools/index.ts'
 
 export const GREETING = "Hi, I'm the store's automated assistant. You can ask for a person at any time."
@@ -13,7 +17,8 @@ const MAX_MESSAGES_PER_MINUTE = 10
 const RUN_TIME_LIMIT_MS = 90_000
 const MAX_RESTARTS = 2
 const MAX_ATTEMPTS = 3
-const LOCK_NAMESPACE = 4567
+const CONVERSATION_LOCK = 4567
+const ORDER_LOCK = 4568
 
 export interface WorkerDeps {
   db: Db
@@ -21,6 +26,9 @@ export interface WorkerDeps {
   store: Store
   helpdesk: Helpdesk
   codeVersion: string
+  // Where staff review refunds, for the links in notes.
+  approvalUrl: string
+  now: () => Date
 }
 
 interface Event {
@@ -47,7 +55,7 @@ async function markProcessed(db: Pick<Db, 'query'>, events: Event[], runId: numb
 // A new identity gets a new history, so one customer's order data never reaches another.
 async function sessionFor(db: Db, conversationId: number, customerId: string | null): Promise<number> {
   const changed = await db.query('select 1 from conversations where id = $1 and customer_id is distinct from $2', [conversationId, customerId])
-  if (changed.rowCount) await discardUnsent(db, conversationId)
+  if (changed.rowCount) await discardUnsent(db, conversationId, 'other_customer')
   const { rows } = await db.query(
     `insert into conversations (id, customer_id) values ($1, $2)
      on conflict (id) do update set
@@ -71,13 +79,18 @@ async function overLimit(db: Db, conversationId: number, history: Message[], eve
 
 const handoverNote = (summary: string) => `Handover from the assistant: ${summary}`
 
-// Closes a run: the history, the answered messages, and what has to be sent are saved together.
+// Closes a run: the history, the refund requests, the answered messages, and what has to be sent are
+// saved together. If the run is discarded instead, its requests never existed.
 async function save(
-  db: Db,
+  { db, approvalUrl }: WorkerDeps,
   run: { id: number; conversationId: number; session: number },
-  outcome: { events: Event[]; history: Message[]; reply: string; handover: string | null; cause: string },
+  outcome: { events: Event[]; history: Message[]; drafts: ProposalDraft[]; reply: string; handover: string | null; cause: string },
 ) {
-  const send = [['reply', outcome.reply], ...(outcome.handover ? [['note', handoverNote(outcome.handover)], ['open', '']] : [])]
+  const send = [
+    ['reply', outcome.reply],
+    ...outcome.drafts.map((draft) => ['note', reviewNote(draft, approvalUrl)]),
+    ...(outcome.handover ? [['note', handoverNote(outcome.handover)], ['open', '']] : []),
+  ]
   await transaction(db, async (client) => {
     for (const message of outcome.history) {
       await client.query('insert into messages (conversation_id, session, content) values ($1, $2, $3)', [
@@ -86,6 +99,7 @@ async function save(
         JSON.stringify(message),
       ])
     }
+    for (const draft of outcome.drafts) await insertProposal(client, draft, run.id, run.conversationId)
     for (const [kind, content] of send) {
       await client.query('insert into outbox (conversation_id, kind, content) values ($1, $2, $3)', [run.conversationId, kind, content])
     }
@@ -98,14 +112,34 @@ async function save(
 async function deliver({ db, helpdesk }: WorkerDeps, conversationId: number) {
   const { rows } = await db.query('select id, kind, content from outbox where conversation_id = $1 and done_at is null order by id', [conversationId])
   if (rows.length === 0) return
-  // If staff hold the conversation by now, nothing more is said to the customer. The note is still for them.
-  const pending = (await helpdesk.status(conversationId)) === 'pending'
+  // If staff hold the conversation by now, the agent says nothing more. Notes and results are still sent.
+  const status = await helpdesk.status(conversationId)
+  const pending = status === 'pending'
   for (const row of rows) {
     if (row.kind === 'note') await helpdesk.note(conversationId, row.content)
+    else if (row.kind === 'result') await helpdesk.reply(conversationId, row.content)
+    else if (row.kind === 'reopen' && status !== 'open') await helpdesk.handOver(conversationId)
     else if (pending && row.kind === 'reply') await helpdesk.reply(conversationId, row.content)
     else if (pending && row.kind === 'open') await helpdesk.handOver(conversationId)
-    await db.query('update outbox set done_at = now() where id = $1', [row.id])
+    await transaction(db, async (client) => {
+      await client.query('update outbox set done_at = now() where id = $1', [row.id])
+      // The model has to know what the customer was told.
+      if (row.kind === 'result') {
+        await client.query('insert into messages (conversation_id, session, content) select id, session, $2 from conversations where id = $1', [
+          conversationId,
+          JSON.stringify({ role: 'assistant', content: row.content }),
+        ])
+      }
+    })
   }
+}
+
+async function requestsFor(db: Db, customerId: string, orderNumber: number) {
+  const { rows } = await db.query(
+    'select line, quantity, amount, currency, state from proposals where customer_id = $1 and order_number = $2 order by requested_at',
+    [customerId, orderNumber],
+  )
+  return rows.map((row) => ({ line: row.line, quantity: row.quantity, amount: describeAmount(row), state: STATE_FOR_MODEL[row.state as keyof typeof STATE_FOR_MODEL] }))
 }
 
 export async function answerConversation(deps: WorkerDeps, conversationId: number): Promise<void> {
@@ -138,7 +172,7 @@ export async function answerConversation(deps: WorkerDeps, conversationId: numbe
     const closing = { id: runId, conversationId, session }
     if (await overLimit(db, conversationId, history, events)) {
       const handover = 'The message limit for this conversation was reached.'
-      await save(db, closing, { events, history: [], reply: FALLBACK, handover, cause: 'message_limit' })
+      await save(deps, closing, { events, history: [], drafts: [], reply: FALLBACK, handover, cause: 'message_limit' })
       return deliver(deps, conversationId)
     }
 
@@ -161,7 +195,15 @@ export async function answerConversation(deps: WorkerDeps, conversationId: numbe
         ])
       },
     }
-    const context: ToolContext = { store: deps.store, customerId, handoffSummary: null }
+    const context: ToolContext = {
+      store: deps.store,
+      customerId,
+      now: deps.now,
+      requestsFor: (customer, orderNumber) => requestsFor(db, customer, orderNumber),
+      proposalsForOrder: (orderId) => proposalsForOrder(db, orderId),
+      drafts: [],
+      handoffSummary: null,
+    }
     const outcome = await runAgent(model, [...history, ...question], context, recorder, AbortSignal.timeout(RUN_TIME_LIMIT_MS))
 
     if ((await helpdesk.status(conversationId)) !== 'pending') {
@@ -175,11 +217,13 @@ export async function answerConversation(deps: WorkerDeps, conversationId: numbe
       continue
     }
 
-    const first = !history.some((message) => message.role === 'assistant')
+    // A refund's result can come before the first question, so it does not count as an introduction.
+    const first = !history.some((message) => message.role === 'user')
     const text = outcome.ok ? outcome.reply : FALLBACK
     const handover = outcome.ok ? context.handoffSummary : `The assistant stopped (${outcome.cause}). Please read the conversation.`
-    await save(db, closing, {
+    await save(deps, closing, {
       events,
+      drafts: outcome.ok ? context.drafts : [],
       history: [...question, ...(outcome.ok ? outcome.added : [{ role: 'assistant' as const, content: FALLBACK }])],
       reply: first ? `${GREETING}\n\n${text}` : text,
       handover,
@@ -189,44 +233,74 @@ export async function answerConversation(deps: WorkerDeps, conversationId: numbe
   }
 }
 
+interface Job {
+  id: string
+  kind: 'answer' | 'refund'
+  conversation_id: number
+  proposal_id: string | null
+  attempts: number
+}
+
 // Returns false when there is nothing to do.
 export async function runNextJob(deps: WorkerDeps): Promise<boolean> {
   const { db } = deps
   const claimed = await db.query(
     `update jobs set state = 'running', attempts = attempts + 1
      where id = (select id from jobs where state = 'queued' and run_after <= now() order by id for update skip locked limit 1)
-     returning id, conversation_id, attempts`,
+     returning id, kind, conversation_id, proposal_id, attempts`,
   )
-  const job = claimed.rows[0]
+  const job: Job | undefined = claimed.rows[0]
   if (!job) return false
-  const finish = (state: string, delaySeconds = 0) =>
-    db.query('update jobs set state = $2, run_after = now() + make_interval(secs => $3) where id = $1', [job.id, state, delaySeconds])
 
-  // One run at a time per conversation.
+  // One run at a time per conversation, and one refund at a time per order: Medusa refuses a refund
+  // while the order is being changed by another one.
   const lock = await db.connect()
+  const key =
+    job.kind === 'answer'
+      ? { sql: 'select $1::int as space, $2::int as key', values: [CONVERSATION_LOCK, job.conversation_id] }
+      : { sql: 'select $1::int as space, hashtext(order_id) as key from proposals where id = $2', values: [ORDER_LOCK, job.proposal_id] }
   try {
-    const got = await lock.query('select pg_try_advisory_lock($1, $2) as ok', [LOCK_NAMESPACE, job.conversation_id])
-    if (!got.rows[0].ok) {
+    const { rows } = await lock.query(`select space, key, pg_try_advisory_lock(space, key) as ok from (${key.sql}) as wanted`, key.values)
+    if (!rows[0].ok) {
       await db.query("update jobs set state = 'queued', attempts = attempts - 1, run_after = now() + interval '1 second' where id = $1", [job.id])
       return true
     }
     try {
-      await answerConversation(deps, job.conversation_id)
-      await finish('done')
-    } catch (error) {
-      console.error(`job ${job.id} failed:`, (error as Error).message)
-      if (job.attempts < MAX_ATTEMPTS) await finish('queued', 5)
-      else {
-        await finish('failed')
-        await giveUp(deps, job.conversation_id)
-      }
+      await (job.kind === 'answer' ? answerJob(deps, job) : refundJob(deps, job))
     } finally {
-      await lock.query('select pg_advisory_unlock($1, $2)', [LOCK_NAMESPACE, job.conversation_id])
+      await lock.query('select pg_advisory_unlock($1, $2)', [rows[0].space, rows[0].key])
     }
   } finally {
     lock.release()
   }
   return true
+}
+
+const finish = (db: Db, job: Job, state: 'done' | 'failed') => db.query('update jobs set state = $2 where id = $1', [job.id, state])
+const again = (db: Db, job: Job, seconds: number) =>
+  db.query("update jobs set state = 'queued', run_after = now() + make_interval(secs => $2) where id = $1", [job.id, seconds])
+
+async function answerJob(deps: WorkerDeps, job: Job) {
+  try {
+    await answerConversation(deps, job.conversation_id)
+    await finish(deps.db, job, 'done')
+  } catch (error) {
+    console.error(`job ${job.id} failed:`, (error as Error).message)
+    if (job.attempts < MAX_ATTEMPTS) return void (await again(deps.db, job, 5))
+    await finish(deps.db, job, 'failed')
+    await giveUp(deps, job.conversation_id)
+  }
+}
+
+// Never given up: an approved refund ends as made or as failed. Staff are told when it takes long.
+async function refundJob(deps: WorkerDeps, job: Job) {
+  try {
+    const seconds = await executeRefund(deps, job.proposal_id!)
+    await (seconds === null ? finish(deps.db, job, 'done') : again(deps.db, job, seconds))
+  } catch (error) {
+    console.error(`refund job ${job.id} failed:`, (error as Error).message)
+    await again(deps.db, job, Math.min(5 * 2 ** job.attempts, 300))
+  }
 }
 
 // After a job has failed several times: the customer is told, unless the reply already reached them,
@@ -235,18 +309,23 @@ async function giveUp({ db, helpdesk }: WorkerDeps, conversationId: number) {
   const report = (error: Error) => console.error(`could not hand over conversation ${conversationId}:`, error.message)
   try {
     const { rows: unsent } = await db.query('select kind, content from outbox where conversation_id = $1 and done_at is null order by id', [conversationId])
-    const replied = unsent.length > 0 && !unsent.some((row) => row.kind === 'reply')
-    // Only a conversation the assistant still holds is answered and opened: a resolved one must stay so.
-    if ((await helpdesk.status(conversationId)) === 'pending') {
-      if (!replied) await helpdesk.reply(conversationId, FALLBACK).catch(report)
-      // Opening comes before the note: it is what puts the conversation in front of staff. If it
-      // fails, everything stays waiting and the customer's next message tries again.
-      await helpdesk.handOver(conversationId)
-    }
-    const note = unsent.find((row) => row.kind === 'note')?.content ?? handoverNote('The assistant could not process the last message.')
-    await helpdesk.note(conversationId, note).catch(report)
+    const waiting = await waitingEvents(db, conversationId)
+    const replied = waiting.length === 0 && !unsent.some((row) => row.kind === 'reply')
+    const status = await helpdesk.status(conversationId)
+    // Only a conversation the assistant still holds is answered and opened: a resolved one must stay
+    // so, unless a refund needs a person.
+    if (status === 'pending' && !replied) await helpdesk.reply(conversationId, FALLBACK).catch(report)
+    // Opening comes before the notes: it is what puts the conversation in front of staff. If it
+    // fails, everything stays waiting and is tried again later.
+    if (status === 'pending' || (status !== 'open' && unsent.some((row) => row.kind === 'reopen'))) await helpdesk.handOver(conversationId)
+    const notes = [
+      ...unsent.filter((row) => row.kind === 'note').map((row) => row.content),
+      ...unsent.filter((row) => row.kind === 'result').map((row) => `The customer has not been told this, because sending it failed: ${row.content}`),
+    ]
+    if (notes.length === 0) notes.push(handoverNote('The assistant could not process the last message.'))
+    for (const note of notes) await helpdesk.note(conversationId, note).catch(report)
     await db.query('update outbox set done_at = now() where conversation_id = $1 and done_at is null', [conversationId])
-    await markProcessed(db, await waitingEvents(db, conversationId), null)
+    await markProcessed(db, waiting, null)
   } catch (error) {
     report(error as Error)
   }
@@ -264,8 +343,12 @@ export function startWorker(deps: WorkerDeps, concurrency = 3): () => Promise<vo
     }
   }
   const loops = Array.from({ length: concurrency }, loop)
+  const tend = () => void runMaintenance(deps).catch((error) => console.error('maintenance failed:', error.message))
+  tend()
+  const timer = setInterval(tend, MAINTENANCE_INTERVAL_MS)
   return async () => {
     running = false
+    clearInterval(timer)
     await Promise.all(loops)
   }
 }
