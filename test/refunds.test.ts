@@ -237,6 +237,27 @@ test('staff are told once when a refund stays unconfirmed for 30 minutes', async
   assert.equal(s.chat.status, 'open')
 })
 
+test('while the helpdesk is down, a result is tried again without piling up jobs', async (t) => {
+  const s = await approved()
+  const down = t.mock.method(s.deps.helpdesk, 'status', async () => {
+    throw new Error('down')
+  })
+  const answerJobs = async () => (await db.query("select count(*)::int as n from jobs where kind = 'answer'")).rows[0].n
+  const retry = async () => {
+    await db.query("update outbox set created_at = now() - interval '2 minutes'")
+    await runMaintenance(s.deps)
+    for (let attempt = 0; attempt < 3; attempt++) await s.work()
+  }
+  for (let attempt = 0; attempt < 3; attempt++) await s.work()
+  const before = await answerJobs()
+  await retry()
+  await retry()
+  assert.equal(await answerJobs(), before)
+  down.mock.restore()
+  await retry()
+  assert.equal(s.chat.sent.filter((content) => content.includes('has been made')).length, 1)
+})
+
 test('the result is sent after staff took over, but not to another customer', async () => {
   const s = await approved()
   s.chat.status = 'open'

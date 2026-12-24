@@ -26,12 +26,19 @@ async function alertAboutStuckRefunds(db: Db, now: Date) {
   })
 }
 
-// Messages stay unsent when the helpdesk is down for longer than a job's attempts.
+// Messages stay unsent when the helpdesk is down for longer than a job's attempts. The job that
+// failed is used again, so that a long outage does not fill the table.
 async function retryUnsent(db: Db) {
   await db.query(
-    `insert into jobs (conversation_id)
-     select distinct conversation_id from outbox o
-     where done_at is null and created_at < now() - interval '1 minute'
-       and not exists (select 1 from jobs j where j.conversation_id = o.conversation_id and j.kind = 'answer' and j.state in ('queued', 'running'))`,
+    `with waiting as (
+       select distinct conversation_id from outbox o
+       where done_at is null and created_at < now() - interval '1 minute'
+         and not exists (select 1 from jobs j where j.conversation_id = o.conversation_id and j.kind = 'answer' and j.state in ('queued', 'running'))
+     ), again as (
+       update jobs set state = 'queued', attempts = 0, run_after = now()
+       where id in (select max(id) from jobs where kind = 'answer' and state = 'failed' and conversation_id in (select conversation_id from waiting) group by conversation_id)
+       returning conversation_id
+     )
+     insert into jobs (conversation_id) select conversation_id from waiting where conversation_id not in (select conversation_id from again)`,
   )
 }
