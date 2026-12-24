@@ -26,7 +26,7 @@ async function passwordMatches(password: string, stored: string): Promise<boolea
 const nobody = hashPassword(randomBytes(16).toString('hex'))
 
 export function staffAuth(db: Queryable, secret: string, now: () => Date) {
-  const sign = (purpose: string, value: string) => createHmac('sha256', secret).update(`${purpose}:${value}`).digest('base64url')
+  const csrfToken = (session: string) => createHmac('sha256', secret).update(`csrf:${session}`).digest('base64url')
   const equal = (a: string, b: string) => Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b))
   const failures = new Map<string, number[]>()
 
@@ -43,19 +43,18 @@ export function staffAuth(db: Queryable, secret: string, now: () => Date) {
         return 'wrong'
       }
       failures.delete(key)
-      const value = `${rows[0].id}.${now().getTime() + SESSION_MS}`
-      return { session: `${value}.${sign('session', value)}` }
+      return { session: `${rows[0].id}.${now().getTime() + SESSION_MS}` }
     },
 
-    async staffOf(session: string | undefined): Promise<Staff | null> {
-      const [id, expires, signature] = session?.split('.') ?? []
-      if (!id || !expires || !signature || !equal(signature, sign('session', `${id}.${expires}`))) return null
-      if (Number(expires) < now().getTime()) return null
+    // The session comes from a signed cookie, whose signature has been checked by then.
+    async staffOf(session: string): Promise<Staff | null> {
+      const [id, expires] = session.split('.')
+      if (!(Number(expires) >= now().getTime())) return null
       return (await db.query('select id, email from staff where id = $1', [id])).rows[0] ?? null
     },
 
-    csrfToken: (session: string) => sign('csrf', session),
-    csrfMatches: (session: string, token: string) => equal(token, sign('csrf', session)),
+    csrfToken,
+    csrfMatches: (session: string, token: string) => equal(token, csrfToken(session)),
   }
 }
 

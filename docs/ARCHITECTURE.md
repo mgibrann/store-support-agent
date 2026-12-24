@@ -173,7 +173,7 @@ API points that shape the code:
 | Leaking credentials | The Medusa secret key stays in the service and never enters model context |
 | Over-broad store access | The secret key has admin access, so the tool layer is the permission boundary |
 | Instructions aimed at staff in the customer's words | The approval page shows them as quoted plain text, next to facts read from the store |
-| Unauthorised approval | The approval page requires a staff login. Approving is a POST with CSRF protection, so opening a link never approves. |
+| Unauthorised approval | The approval page requires a staff login. Approving is a POST that must come from the page itself and carry the session's token, so neither opening a link nor another site can approve. |
 | Runaway cost | Limits on steps, tokens, and message rate per conversation |
 
 Medusa's role-based access, SSO, and audit logs are [Enterprise features](https://github.com/medusajs/medusa/blob/develop/ENTERPRISE-LICENSE.md). This project does not use them and keeps its own audit log.
@@ -184,7 +184,7 @@ One list of waiting proposals and one page per proposal, served by the same proc
 
 Staff accounts are in this service's own table, with passwords hashed by scrypt, and are added with `pnpm staff:add <email>`. A session is a signed cookie that lasts 8 hours. Signing out removes it from the browser, but a copy made before that keeps working until it expires. That is accepted while the page listens on this computer only. Five wrong passwords block an address for a minute.
 
-It is server-rendered and has no design work in version 1. The list is the staff's work queue; the private note in Chatwoot is only a pointer.
+It is server-rendered with Hono's `html` templates, which escape every value put into them, and has no design work in version 1. The list is the staff's work queue; the private note in Chatwoot is only a pointer.
 
 ## Tracing
 
@@ -200,8 +200,12 @@ Every run, model call, tool call, and change of a proposal is stored in PostgreS
 Chosen at the start of stage 1:
 
 - TypeScript is run directly by Node, with no build step. `tsc` only checks types.
-- Node's own HTTP server and test runner, so no web or test framework.
+- Node's own test runner, so no test framework.
 - `pg` with plain SQL, and `zod` for tool input, webhook payloads, and settings.
+
+Added after stage 2:
+
+- [Hono](https://hono.dev) `5` with `@hono/node-server` for the webhook and the approval page (D20). The demo shop still uses Node's own HTTP server.
 
 ## Configuration
 
@@ -215,7 +219,7 @@ Chosen at the start of stage 1:
 | `LLM_BASE_URL`, `MODEL_ID`, `MODEL_EFFORT` | Which gateway and model |
 | `SUMOPOD_API_KEY` | Model access |
 | `PORT`, `SHOP_PORT`, `APPROVAL_PORT` | Where the webhook (4567), the shop page (8000), and the approval page (4600) listen |
-| `APPROVAL_URL` | The approval page's address, used in notes to staff |
+| `APPROVAL_URL` | The approval page's address as staff open it, with `http://` or `https://`. Used in notes to staff, and forms must come from it |
 | `SESSION_SECRET` | Signs the staff session, at least 32 characters |
 
 The service and the shop page check the ones they need at startup and stop if one is missing. `pnpm setup-env` writes them to a local `.env` file that is not committed.

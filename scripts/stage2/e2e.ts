@@ -34,7 +34,7 @@ const password = randomBytes(12).toString('base64url')
 await addStaff(db, email, password)
 
 const page = (path: string, cookie: string, form?: Record<string, string>) =>
-  fetch(config.APPROVAL_URL + path, { method: form ? 'POST' : 'GET', redirect: 'manual', headers: { cookie }, ...(form && { body: new URLSearchParams(form) }) })
+  fetch(config.APPROVAL_URL + path, { method: form ? 'POST' : 'GET', redirect: 'manual', headers: { cookie, origin: new URL(config.APPROVAL_URL).origin }, ...(form && { body: new URLSearchParams(form) }) })
 const cookie = (await page('/login', '', { email, password })).headers.get('set-cookie')!.split(';')[0]!
 
 const waitFor = async <T>(seconds: number, read: () => Promise<T | null | undefined | false>): Promise<T | null> => {

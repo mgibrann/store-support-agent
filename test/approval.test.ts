@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
+import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { after, before, beforeEach, test } from 'node:test'
 import { insertProposal } from '../src/actions/proposals.ts'
 import { addStaff } from '../src/approval/auth.ts'
-import { approvalServer } from '../src/approval/server.ts'
+import { approvalApp, type ApprovalSettings } from '../src/approval/server.ts'
+import { close, listen } from '../src/listen.ts'
 import { proposeRefund } from '../src/tools/propose-refund.ts'
 import { emptyDb, fakeStore, NOW, testDb, toolContext } from './helpers.ts'
 
@@ -13,22 +15,24 @@ const db = await testDb()
 const clock = { now: NOW }
 let store = fakeStore()
 let base = ''
-const server = approvalServer({
+let server: Server
+const URL_OF_STAFF = 'http://approval.test'
+const settings: ApprovalSettings = {
   db,
   store: { ...store, getRefundOrder: (...args) => store.getRefundOrder(...args) },
   sessionSecret: 's'.repeat(32),
-  url: 'http://approval.test',
+  url: URL_OF_STAFF,
   conversationUrl: (id) => `http://chatwoot.test/conversations/${id}`,
   now: () => clock.now,
-})
+}
+const app = approvalApp(settings)
 
 before(async () => {
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  server = await listen(app, 0)
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 })
 after(async () => {
-  server.closeAllConnections()
-  server.close()
+  close(server)
   await db.end()
 })
 beforeEach(async () => {
@@ -38,11 +42,12 @@ beforeEach(async () => {
   await addStaff(db, 'Rina@shop.example', PASSWORD)
 })
 
+// A browser says which site a form was sent from.
 async function open(path: string, cookie = '', form?: Record<string, string>, headers: Record<string, string> = {}) {
   const response = await fetch(base + path, {
     method: form ? 'POST' : 'GET',
     redirect: 'manual',
-    headers: { cookie, ...headers },
+    headers: { cookie, ...(form && { origin: URL_OF_STAFF }), ...headers },
     ...(form && { body: new URLSearchParams(form) }),
   })
   return { status: response.status, location: response.headers.get('location'), cookie: response.headers.get('set-cookie'), html: await response.text(), headers: response.headers }
@@ -91,8 +96,23 @@ test('approval: opening a link, a missing token, or a form on another site does 
   const { session, csrf } = await signedIn()
   assert.equal((await open(`/proposals/${id}/approve`, session)).status, 404)
   assert.equal((await open(`/proposals/${id}/approve`, session, {})).status, 403)
-  assert.equal((await open(`/proposals/${id}/approve`, session, { csrf }, { origin: 'http://evil.test' })).status, 403)
+  for (const origin of ['http://evil.test', 'null', '']) {
+    const refused = await open(`/proposals/${id}/approve`, session, { csrf }, { origin })
+    assert.equal(refused.status, 403)
+    assert.match(refused.html, /sent from another site/)
+    assert.match(refused.headers.get('content-security-policy')!, /default-src 'none'/)
+  }
   assert.equal((await state()).state, 'proposed')
+})
+
+test('approval: behind a proxy that adds HTTPS, forms are accepted from the HTTPS address only', async () => {
+  const secure = approvalApp({ ...settings, url: 'https://approval.test' })
+  const body = () => new URLSearchParams({ email: 'rina@shop.example', password: PASSWORD, next: '/' })
+  const login = (origin: string) => secure.request('http://approval.test/login', { method: 'POST', headers: { origin }, body: body() })
+  const accepted = await login('https://approval.test')
+  assert.equal(accepted.status, 303)
+  assert.match(accepted.headers.get('set-cookie')!, /; Secure/)
+  for (const origin of ['http://approval.test', 'https://evil.test', 'null']) assert.equal((await login(origin)).status, 403)
 })
 
 test('approval: rejecting needs a reason', async () => {
@@ -106,9 +126,23 @@ test('approval: rejecting needs a reason', async () => {
 test("approval: the customer's words are shown as text, and only that customer's", async () => {
   const { html, headers } = await open(`/proposals/${await request()}`, (await signedIn()).session)
   assert.ok(!html.includes('<script>'))
-  assert.equal(html.split('&#60;script&#62;').length - 1, 2)
+  assert.equal(html.split('&lt;script&gt;').length - 1, 2)
   assert.ok(!html.includes('secret of sari'))
-  assert.match(headers.get('content-security-policy')!, /default-src 'none'/)
+  assert.equal(headers.get('content-security-policy'), "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+  assert.deepEqual([headers.get('cache-control'), headers.get('referrer-policy'), headers.get('x-content-type-options')], ['no-store', 'same-origin', 'nosniff'])
+})
+
+test('approval: a changed cookie is not a session, and signing out removes it', async () => {
+  const { session, csrf } = await signedIn()
+  const later = session.replace(/\.(\d+)/, (_, expires) => `.${Number(expires) + 1}`)
+  assert.notEqual(later, session)
+  assert.equal((await open('/', later)).status, 303)
+  assert.match((await signIn()).cookie!, /; Path=\/; HttpOnly; SameSite=Lax$/)
+  assert.match((await open('/logout', session, { csrf })).cookie!, /^staff_session=; Max-Age=0; Path=\//)
+})
+
+test('approval: a form that is too large is refused', async () => {
+  assert.equal((await open('/login', '', { email: 'x'.repeat(10_000), password: 'x' })).status, 413)
 })
 
 test('approval: the button is not offered when the policy is not met or the store cannot be read', async () => {

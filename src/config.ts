@@ -16,7 +16,7 @@ const schema = z.object({
   MODEL_EFFORT: z.preprocess((value) => value || undefined, z.enum(EFFORTS).optional()),
   PORT: z.coerce.number().int().default(4567),
   // Where staff open the approval page, and the port it listens on.
-  APPROVAL_URL: z.url().default('http://localhost:4600'),
+  APPROVAL_URL: z.url({ protocol: /^https?$/ }).default('http://localhost:4600'),
   APPROVAL_PORT: z.coerce.number().int().default(4600),
   SESSION_SECRET: z.string().min(32),
 })
