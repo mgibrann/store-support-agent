@@ -1,10 +1,15 @@
-import http from 'node:http'
+import { Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
+import { deleteCookie, getSignedCookie, setSignedCookie } from 'hono/cookie'
+import { csrf } from 'hono/csrf'
+import { HTTPException } from 'hono/http-exception'
+import { secureHeaders } from 'hono/secure-headers'
 import { approve, getProposal, proposalsForOrder, reject, type Proposal } from '../actions/proposals.ts'
 import type { Db } from '../db.ts'
 import type { Store } from '../medusa/client.ts'
 import { decideRefund } from '../policy/refund.ts'
-import { staffAuth } from './auth.ts'
-import { listPage, loginPage, messagePage, proposalPage, type ProposalView } from './pages.ts'
+import { staffAuth, type Staff } from './auth.ts'
+import { listPage, loginPage, messagePage, proposalPage, type ProposalView, type SignedIn } from './pages.ts'
 
 const MAX_FORM_BYTES = 10_000
 const COOKIE = 'staff_session'
@@ -20,18 +25,14 @@ export interface ApprovalSettings {
   now: () => Date
 }
 
-async function readForm(request: http.IncomingMessage): Promise<URLSearchParams> {
-  let body = ''
-  for await (const chunk of request) {
-    body += chunk
-    if (body.length > MAX_FORM_BYTES) throw new Error('The form is too large')
-  }
-  return new URLSearchParams(body)
+// Set for every page behind the sign-in.
+interface Env {
+  Variables: { staff: Staff; user: SignedIn; proposal: Proposal }
 }
 
-export function approvalServer({ db, store, sessionSecret, url, conversationUrl, now }: ApprovalSettings): http.Server {
+export function approvalApp({ db, store, sessionSecret, url, conversationUrl, now }: ApprovalSettings): Hono<Env> {
   const auth = staffAuth(db, sessionSecret, now)
-  const cookieFlags = `Path=/; HttpOnly; SameSite=Lax${url.startsWith('https:') ? '; Secure' : ''}`
+  const cookie = { path: '/', httpOnly: true, sameSite: 'Lax', secure: url.startsWith('https:') } as const
 
   async function view(proposal: Proposal): Promise<ProposalView> {
     const rows = async (sql: string, value: unknown) => (await db.query(sql, [value])).rows
@@ -65,79 +66,98 @@ export function approvalServer({ db, store, sessionSecret, url, conversationUrl,
     }
   }
 
-  async function handle(request: http.IncomingMessage, response: http.ServerResponse) {
-    const { pathname, searchParams } = new URL(request.url ?? '/', 'http://localhost')
-    const send = (status: number, html: string) => {
-      response.statusCode = status
-      response.end(html)
-    }
-    const redirect = (to: string) => {
-      response.statusCode = 303
-      response.setHeader('location', to)
-      response.end()
-    }
-    const post = request.method === 'POST'
-    if (!post && request.method !== 'GET') return send(405, messagePage('Not possible', 'This address cannot be used that way.'))
+  // Only a path on this site, so that a link cannot send staff elsewhere after signing in.
+  const localPath = (wanted: unknown) => (typeof wanted === 'string' && /^\/(proposals\/[0-9a-f-]{36})?$/.test(wanted) ? wanted : '/')
+  const field = (form: Record<string, unknown>, name: string) => (typeof form[name] === 'string' ? form[name] : '')
 
+  const app = new Hono<Env>()
+  app.use(
+    secureHeaders({
+      contentSecurityPolicy: { defaultSrc: ["'none'"], styleSrc: ["'unsafe-inline'"], formAction: ["'self'"], frameAncestors: ["'none'"], baseUri: ["'none'"] },
+      xFrameOptions: 'DENY',
+      // With the default, no-referrer, browsers hide the origin of a form, which csrf() needs.
+      referrerPolicy: 'same-origin',
+      // For whoever puts HTTPS in front of this to decide, as it also applies to other sites on the domain.
+      strictTransportSecurity: false,
+    }),
+    async (c, next) => {
+      c.header('cache-control', 'no-store')
+      await next()
+    },
     // Forms of other sites are refused, also the login form.
-    const origin = request.headers.origin
-    if (post && origin && URL.parse(origin)?.host !== request.headers.host) return send(403, messagePage('Refused', 'The form was sent from another site.'))
-    const form = post ? await readForm(request) : new URLSearchParams()
+    csrf(),
+    bodyLimit({ maxSize: MAX_FORM_BYTES }),
+  )
 
-    if (pathname === '/login') {
-      // Only a path on this site, so that a link cannot send staff elsewhere after signing in.
-      const wanted = (post ? form.get('next') : searchParams.get('next')) ?? '/'
-      const next = /^\/(proposals\/[0-9a-f-]{36})?$/.test(wanted) ? wanted : '/'
-      if (!post) return send(200, loginPage(next))
-      const result = await auth.signIn(form.get('email') ?? '', form.get('password') ?? '')
-      if (result === 'too_many') return send(429, loginPage(next, 'Too many attempts. Wait a minute and try again.'))
-      if (result === 'wrong') return send(401, loginPage(next, 'The email or password is not correct.'))
-      response.setHeader('set-cookie', `${COOKIE}=${result.session}; ${cookieFlags}`)
-      return redirect(next)
-    }
-
-    const session = request.headers.cookie?.split(/;\s*/).find((part) => part.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1)
-    const staff = await auth.staffOf(session)
-    if (!staff || !session) return post ? send(401, loginPage('/', 'Sign in again. Nothing was changed.')) : redirect(`/login?next=${encodeURIComponent(pathname)}`)
-    const user = { email: staff.email, csrf: auth.csrfToken(session) }
-    if (post && !auth.csrfMatches(session, form.get('csrf') ?? '')) return send(403, messagePage('Refused', 'The form is no longer valid. Go back, reload the page, and try again.', user))
-
-    if (pathname === '/logout' && post) {
-      response.setHeader('set-cookie', `${COOKIE}=; ${cookieFlags}; Max-Age=0`)
-      return redirect('/login')
-    }
-    if (pathname === '/' && !post) {
-      const [waiting, recent] = await Promise.all([
-        db.query("select * from proposals where state = 'proposed' order by requested_at"),
-        db.query("select * from proposals where state <> 'proposed' order by coalesce(decided_at, requested_at) desc limit 20"),
-      ])
-      return send(200, listPage(waiting.rows, recent.rows, user))
-    }
-
-    const [, folder, id, action] = pathname.split('/')
-    const proposal = folder === 'proposals' && id && UUID.test(id) ? await getProposal(db, id) : null
-    if (!proposal) return send(404, messagePage('Not found', 'There is no such refund request.', user))
-    if (!action && !post) return send(200, proposalPage(await view(proposal), user))
-    if (post && (action === 'approve' || action === 'reject')) {
-      const reason = form.get('reason')?.trim().slice(0, 500) ?? ''
-      if (action === 'reject' && !reason) return send(400, proposalPage(await view(proposal), user, 'Give a reason for rejecting.'))
-      const result = action === 'approve' ? await approve(db, proposal.id, staff, now()) : await reject(db, proposal.id, staff, reason, now())
-      if (result === 'done') return redirect(`/proposals/${proposal.id}`)
-      return send(409, proposalPage(await view((await getProposal(db, proposal.id))!), user, 'This request is no longer waiting for a decision. Nothing was changed.'))
-    }
-    return send(404, messagePage('Not found', 'There is no such page.', user))
-  }
-
-  return http.createServer((request, response) => {
-    response.setHeader('content-type', 'text/html; charset=utf-8')
-    response.setHeader('cache-control', 'no-store')
-    response.setHeader('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
-    response.setHeader('referrer-policy', 'same-origin')
-    response.setHeader('x-content-type-options', 'nosniff')
-    handle(request, response).catch((error) => {
-      console.error('approval page:', (error as Error).message)
-      if (!response.headersSent) response.statusCode = 500
-      response.end(messagePage('Something went wrong', 'Nothing may have been changed. Reload the request to see its state.'))
-    })
+  app.get('/login', (c) => c.html(loginPage(localPath(c.req.query('next')))))
+  app.post('/login', async (c) => {
+    const form = await c.req.parseBody()
+    const next = localPath(form.next)
+    const result = await auth.signIn(field(form, 'email'), field(form, 'password'))
+    if (result === 'too_many') return c.html(loginPage(next, 'Too many attempts. Wait a minute and try again.'), 429)
+    if (result === 'wrong') return c.html(loginPage(next, 'The email or password is not correct.'), 401)
+    await setSignedCookie(c, COOKIE, result.session, sessionSecret, cookie)
+    return c.redirect(next, 303)
   })
+
+  // Everything below needs a signed-in person, and every form the token of their session.
+  app.use(async (c, next) => {
+    const post = c.req.method === 'POST'
+    const session = await getSignedCookie(c, sessionSecret, COOKIE)
+    const staff = session ? await auth.staffOf(session) : null
+    if (!session || !staff) return post ? c.html(loginPage('/', 'Sign in again. Nothing was changed.'), 401) : c.redirect(`/login?next=${encodeURIComponent(c.req.path)}`, 303)
+    const user = { email: staff.email, csrf: auth.csrfToken(session) }
+    if (post && !auth.csrfMatches(session, field(await c.req.parseBody(), 'csrf'))) {
+      return c.html(messagePage('Refused', 'The form is no longer valid. Go back, reload the page, and try again.', user), 403)
+    }
+    c.set('staff', staff)
+    c.set('user', user)
+    await next()
+  })
+
+  app.post('/logout', (c) => {
+    deleteCookie(c, COOKIE, cookie)
+    return c.redirect('/login', 303)
+  })
+
+  app.get('/', async (c) => {
+    const [waiting, recent] = await Promise.all([
+      db.query("select * from proposals where state = 'proposed' order by requested_at"),
+      db.query("select * from proposals where state <> 'proposed' order by coalesce(decided_at, requested_at) desc limit 20"),
+    ])
+    return c.html(listPage(waiting.rows, recent.rows, c.var.user))
+  })
+
+  app.use('/proposals/:id/*', async (c, next) => {
+    const id = c.req.param('id')
+    const proposal = UUID.test(id) ? await getProposal(db, id) : null
+    if (!proposal) return c.html(messagePage('Not found', 'There is no such refund request.', c.var.user), 404)
+    c.set('proposal', proposal)
+    await next()
+  })
+
+  app.get('/proposals/:id', async (c) => c.html(proposalPage(await view(c.var.proposal), c.var.user)))
+
+  app.post('/proposals/:id/:action{approve|reject}', async (c) => {
+    const { proposal, staff, user } = c.var
+    const reason = field(await c.req.parseBody(), 'reason').trim().slice(0, 500)
+    const rejecting = c.req.param('action') === 'reject'
+    if (rejecting && !reason) return c.html(proposalPage(await view(proposal), user, 'Give a reason for rejecting.'), 400)
+    const result = rejecting ? await reject(db, proposal.id, staff, reason, now()) : await approve(db, proposal.id, staff, now())
+    if (result === 'done') return c.redirect(`/proposals/${proposal.id}`, 303)
+    return c.html(proposalPage(await view((await getProposal(db, proposal.id))!), user, 'This request is no longer waiting for a decision. Nothing was changed.'), 409)
+  })
+
+  app.notFound((c) => c.html(messagePage('Not found', 'There is no such page.', c.get('user')), 404))
+
+  app.onError((error, c) => {
+    if (error instanceof HTTPException) {
+      const why = error.status === 413 ? 'The form is too large.' : 'The form was sent from another site.'
+      return c.html(messagePage('Refused', why), error.status)
+    }
+    console.error('approval page:', error.message)
+    return c.html(messagePage('Something went wrong', 'Nothing may have been changed. Reload the request to see its state.'), 500)
+  })
+
+  return app
 }

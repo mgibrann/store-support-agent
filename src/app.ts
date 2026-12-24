@@ -1,11 +1,13 @@
-import http from 'node:http'
+import { Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import type { Model } from './agent/types.ts'
-import { approvalServer } from './approval/server.ts'
+import { approvalApp } from './approval/server.ts'
 import { chatwootClient } from './chatwoot/client.ts'
 import { readPayload, signatureIsValid, type Incoming } from './chatwoot/webhook.ts'
 import { codeVersion, type Config } from './config.ts'
 import { discardUnsent, openDb, transaction, type Db } from './db.ts'
 import { startWorker } from './jobs/worker.ts'
+import { close, listen } from './listen.ts'
 import { medusaStore } from './medusa/client.ts'
 
 const MAX_BODY_BYTES = 1_000_000
@@ -28,34 +30,22 @@ export async function accept(db: Db, incoming: Incoming, deliveryId: string | nu
   })
 }
 
-export function webhookServer(db: Db, secret: string, accountId: number): http.Server {
-  return http.createServer((request, response) => {
-    const answer = (status: number) => {
-      response.statusCode = status
-      response.end()
+export function webhookApp(db: Db, secret: string, accountId: number): Hono {
+  const app = new Hono()
+  app.post('/webhook', bodyLimit({ maxSize: MAX_BODY_BYTES }), async (c) => {
+    // The signature covers the exact bytes, so they are checked before anything is parsed.
+    const raw = Buffer.from(await c.req.arrayBuffer())
+    if (!signatureIsValid(raw, c.req.header('x-chatwoot-timestamp'), c.req.header('x-chatwoot-signature'), secret)) return c.body(null, 401)
+    try {
+      await accept(db, readPayload(JSON.parse(raw.toString('utf8')), accountId), c.req.header('x-chatwoot-delivery') ?? null)
+      return c.body(null, 200)
+    } catch (error) {
+      console.error('could not store a webhook:', (error as Error).message)
+      // Chatwoot retries after a 500.
+      return c.body(null, 500)
     }
-    if (request.method !== 'POST' || request.url !== '/webhook') return answer(404)
-    const chunks: Buffer[] = []
-    let size = 0
-    request.on('data', (chunk: Buffer) => {
-      size += chunk.length
-      if (size > MAX_BODY_BYTES) request.destroy()
-      else chunks.push(chunk)
-    })
-    request.on('end', async () => {
-      const raw = Buffer.concat(chunks)
-      const header = (name: string) => request.headers[name] as string | undefined
-      if (!signatureIsValid(raw, header('x-chatwoot-timestamp'), header('x-chatwoot-signature'), secret)) return answer(401)
-      try {
-        await accept(db, readPayload(JSON.parse(raw.toString('utf8')), accountId), header('x-chatwoot-delivery') ?? null)
-        answer(200)
-      } catch (error) {
-        console.error('could not store a webhook:', (error as Error).message)
-        // Chatwoot retries after a 500.
-        answer(500)
-      }
-    })
   })
+  return app
 }
 
 export async function startService(config: Config, model: Model): Promise<() => Promise<void>> {
@@ -74,7 +64,7 @@ export async function startService(config: Config, model: Model): Promise<() => 
     now,
     helpdesk: chatwootClient(config.CHATWOOT_URL, config.CHATWOOT_ACCOUNT_ID, config.CHATWOOT_BOT_TOKEN),
   })
-  const approval = approvalServer({
+  const approval = approvalApp({
     db,
     store,
     sessionSecret: config.SESSION_SECRET,
@@ -83,20 +73,11 @@ export async function startService(config: Config, model: Model): Promise<() => 
     now,
   })
   const servers = [
-    [webhookServer(db, config.CHATWOOT_BOT_SECRET, config.CHATWOOT_ACCOUNT_ID), config.PORT],
-    [approval, config.APPROVAL_PORT],
-  ] as const
-  for (const [server, port] of servers) {
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(port, '127.0.0.1', resolve)
-    })
-  }
+    await listen(webhookApp(db, config.CHATWOOT_BOT_SECRET, config.CHATWOOT_ACCOUNT_ID), config.PORT),
+    await listen(approval, config.APPROVAL_PORT),
+  ]
   return async () => {
-    for (const [server] of servers) {
-      server.closeAllConnections()
-      server.close()
-    }
+    servers.forEach(close)
     await stopWorker()
     await db.end()
   }
