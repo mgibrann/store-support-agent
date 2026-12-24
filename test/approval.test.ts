@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { after, before, beforeEach, test } from 'node:test'
 import { insertProposal } from '../src/actions/proposals.ts'
 import { addStaff } from '../src/approval/auth.ts'
-import { approvalApp } from '../src/approval/server.ts'
+import { approvalApp, type ApprovalSettings } from '../src/approval/server.ts'
 import { close, listen } from '../src/listen.ts'
 import { proposeRefund } from '../src/tools/propose-refund.ts'
 import { emptyDb, fakeStore, NOW, testDb, toolContext } from './helpers.ts'
@@ -16,14 +16,16 @@ const clock = { now: NOW }
 let store = fakeStore()
 let base = ''
 let server: Server
-const app = approvalApp({
+const URL_OF_STAFF = 'http://approval.test'
+const settings: ApprovalSettings = {
   db,
   store: { ...store, getRefundOrder: (...args) => store.getRefundOrder(...args) },
   sessionSecret: 's'.repeat(32),
-  url: 'http://approval.test',
+  url: URL_OF_STAFF,
   conversationUrl: (id) => `http://chatwoot.test/conversations/${id}`,
   now: () => clock.now,
-})
+}
+const app = approvalApp(settings)
 
 before(async () => {
   server = await listen(app, 0)
@@ -45,7 +47,7 @@ async function open(path: string, cookie = '', form?: Record<string, string>, he
   const response = await fetch(base + path, {
     method: form ? 'POST' : 'GET',
     redirect: 'manual',
-    headers: { cookie, ...(form && { origin: base }), ...headers },
+    headers: { cookie, ...(form && { origin: URL_OF_STAFF }), ...headers },
     ...(form && { body: new URLSearchParams(form) }),
   })
   return { status: response.status, location: response.headers.get('location'), cookie: response.headers.get('set-cookie'), html: await response.text(), headers: response.headers }
@@ -101,6 +103,16 @@ test('approval: opening a link, a missing token, or a form on another site does 
     assert.match(refused.headers.get('content-security-policy')!, /default-src 'none'/)
   }
   assert.equal((await state()).state, 'proposed')
+})
+
+test('approval: behind a proxy that adds HTTPS, forms are accepted from the HTTPS address only', async () => {
+  const secure = approvalApp({ ...settings, url: 'https://approval.test' })
+  const body = () => new URLSearchParams({ email: 'rina@shop.example', password: PASSWORD, next: '/' })
+  const login = (origin: string) => secure.request('http://approval.test/login', { method: 'POST', headers: { origin }, body: body() })
+  const accepted = await login('https://approval.test')
+  assert.equal(accepted.status, 303)
+  assert.match(accepted.headers.get('set-cookie')!, /; Secure/)
+  for (const origin of ['http://approval.test', 'https://evil.test', 'null']) assert.equal((await login(origin)).status, 403)
 })
 
 test('approval: rejecting needs a reason', async () => {

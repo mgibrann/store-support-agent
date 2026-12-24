@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { after, test } from 'node:test'
 import { webhookApp } from '../src/app.ts'
 import type { Db } from '../src/db.ts'
+import { loadConfig } from '../src/config.ts'
 import { close, listen } from '../src/listen.ts'
 import { testDb } from './helpers.ts'
 
@@ -58,4 +59,13 @@ test('webhook: a body over 1 MB is refused, also when its length is not given', 
 test('webhook: a database failure answers 500, so that Chatwoot retries', async () => {
   const down = { connect: async () => Promise.reject(new Error('database down')) } as unknown as Db
   assert.equal(await post(down, message), 500)
+})
+
+test('settings: the address of the approval page needs http or https', () => {
+  const settings = {
+    DATABASE_URL: 'postgres://db.test/x', MEDUSA_URL: 'http://medusa.test', MEDUSA_SECRET_KEY: 'x', CHATWOOT_URL: 'http://chatwoot.test',
+    CHATWOOT_ACCOUNT_ID: '1', CHATWOOT_BOT_TOKEN: 'x', CHATWOOT_BOT_SECRET: 'x', SESSION_SECRET: 's'.repeat(32),
+  }
+  assert.equal(loadConfig({ ...settings, APPROVAL_URL: 'https://approval.test' }).APPROVAL_URL, 'https://approval.test')
+  assert.throws(() => loadConfig({ ...settings, APPROVAL_URL: 'localhost:4600' }), /invalid settings: APPROVAL_URL\./)
 })

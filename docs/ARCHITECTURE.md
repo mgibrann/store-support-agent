@@ -219,7 +219,7 @@ Added after stage 2:
 | `LLM_BASE_URL`, `MODEL_ID`, `MODEL_EFFORT` | Which gateway and model |
 | `SUMOPOD_API_KEY` | Model access |
 | `PORT`, `SHOP_PORT`, `APPROVAL_PORT` | Where the webhook (4567), the shop page (8000), and the approval page (4600) listen |
-| `APPROVAL_URL` | The approval page's address, used in notes to staff |
+| `APPROVAL_URL` | The approval page's address as staff open it, with `http://` or `https://`. Used in notes to staff, and forms must come from it |
 | `SESSION_SECRET` | Signs the staff session, at least 32 characters |
 
 The service and the shop page check the ones they need at startup and stop if one is missing. `pnpm setup-env` writes them to a local `.env` file that is not committed.

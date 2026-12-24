@@ -19,7 +19,7 @@ export interface ApprovalSettings {
   db: Db
   store: Store
   sessionSecret: string
-  // The address staff use. Cookies are limited to HTTPS when it is HTTPS.
+  // The address staff use. Forms must come from it, and cookies are limited to HTTPS when it is HTTPS.
   url: string
   conversationUrl: (conversationId: number) => string
   now: () => Date
@@ -84,8 +84,9 @@ export function approvalApp({ db, store, sessionSecret, url, conversationUrl, no
       c.header('cache-control', 'no-store')
       await next()
     },
-    // Forms of other sites are refused, also the login form.
-    csrf(),
+    // Forms of other sites are refused, also the login form. The address is given because behind
+    // a proxy that adds HTTPS, this server only sees http.
+    csrf({ origin: new URL(url).origin }),
     bodyLimit({ maxSize: MAX_FORM_BYTES }),
   )
 
