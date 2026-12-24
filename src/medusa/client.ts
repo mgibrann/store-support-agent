@@ -35,7 +35,12 @@ export interface Store {
   refund(request: { paymentId: string; amount: string; key: string; note: string }): Promise<RefundAnswer>
 }
 
+// no_answer: it is not known if the money moved or will move, so the refund has to be looked up and tried again.
 export type RefundAnswer = { kind: 'accepted' } | { kind: 'refused'; detail: string } | { kind: 'no_answer'; detail: string }
+
+// Not a final no. Medusa answers 409 when a refund with this key is still in progress, or when the
+// order is locked by another change. The others are what a proxy or rate limit in front of it can say.
+const TRY_AGAIN = [408, 409, 423, 429]
 
 const LIST_SIZE = 20
 const SEARCH_PAGE_SIZE = 100
@@ -58,7 +63,10 @@ const REFUND_FIELDS = [
 
 function toRefundOrder(order: any, changes: any[]): RefundOrder {
   const sum = (rows: any[]) => rows.reduce((total: bigint, row) => total + parseAmount(row.raw_amount.value), 0n)
-  const payments = (order.payment_collections ?? []).flatMap((collection: any) => collection.payments ?? [])
+  // Medusa removes a failed refund from the order right after marking it, so it can be seen for a moment.
+  const payments = (order.payment_collections ?? [])
+    .flatMap((collection: any) => collection.payments ?? [])
+    .map((payment: any) => ({ ...payment, refunds: (payment.refunds ?? []).filter((refund: any) => refund.status !== 'failed') }))
   const delivered = (order.fulfillments ?? []).filter((f: any) => f.delivered_at && !f.canceled_at)
   const lines: OrderLine[] = inLineOrder(order.items).map((item: any, index) => ({
     id: item.id,
@@ -81,9 +89,9 @@ function toRefundOrder(order: any, changes: any[]): RefundOrder {
       changes.some((change) => change.status === 'pending' || change.status === 'requested') ||
       order.items.some((item: any) => Number(item.detail?.return_requested_quantity ?? 0) > 0),
     lines,
-    payments: payments.map((payment: any) => ({ id: payment.id, captured: sum(payment.captures ?? []), refunded: sum(payment.refunds ?? []) })),
+    payments: payments.map((payment: any) => ({ id: payment.id, captured: sum(payment.captures ?? []), refunded: sum(payment.refunds) })),
     refunds: payments.flatMap((payment: any) =>
-      (payment.refunds ?? []).map((refund: any) => ({ id: refund.id, key: refund.idempotency_key ?? null, status: refund.status, amount: parseAmount(refund.raw_amount.value) })),
+      payment.refunds.map((refund: any) => ({ id: refund.id, key: refund.idempotency_key ?? null, status: refund.status, amount: parseAmount(refund.raw_amount.value) })),
     ),
   }
 }
@@ -190,7 +198,7 @@ export function medusaStore(baseUrl: string, secretKey: string, now: () => Date 
       const body = (await response.json().catch(() => ({}))) as { message?: string }
       const detail = `HTTP ${response.status}${body.message ? `: ${body.message}` : ''}`
       // A server error can happen after the money has moved.
-      return response.status < 500 ? { kind: 'refused', detail } : { kind: 'no_answer', detail }
+      return response.status >= 500 || TRY_AGAIN.includes(response.status) ? { kind: 'no_answer', detail } : { kind: 'refused', detail }
     },
   }
 }

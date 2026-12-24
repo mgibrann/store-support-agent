@@ -4,7 +4,7 @@ How Medusa and Chatwoot behave where this design depends on it.
 
 These points come from the source code of the two versions below, read on 2026-12-22. Stage 0 of the [roadmap](ROADMAP.md) confirms them against running systems.
 
-**Confirmed on Medusa 2.25.1, running locally, 2026-12-22** ([script](../scripts/stage0/medusa.mjs)): M1 for a partial and a full refund; in M2, the refusal of a different amount; M4; M6, where repeating a full refund was answered with HTTP 400 "more than the captured amount"; in M7, the key and status on the order; M9, with a [proxy](../scripts/stage2/fault-proxy.ts) for the timeouts (2026-12-23); and M8, where a date written with SQL showed in the API. 
+**Confirmed on Medusa 2.25.1, running locally, 2026-12-22** ([script](../scripts/stage0/medusa.mjs)): M1 for a partial and a full refund; in M2, the refusal of a different amount; M4; M6, where repeating a full refund was answered with HTTP 400 "more than the captured amount"; in M7, the key and status on the order; M9, with a [proxy](../scripts/stage2/fault-proxy.ts) for the timeouts (2026-12-23); M8, where a date written with SQL showed in the API; and in M12, the HTTP 409 for a refund still in progress, set to `pending` with SQL (2026-12-24). 
 
 **Confirmed on Chatwoot v4.21.0-ce, running locally, 2026-12-22** ([scripts](../scripts/stage0/)): C1 to C9 and C11. In C9, replying, private notes, and changing status were tried, and assigning and labelling were not. In C10, webhooks arrived with the setting on; blocking without it was not tried.
 
@@ -30,6 +30,7 @@ The other points are **read, not run**.
 | M9 | The built-in `system` payment provider accepts every refund and does nothing. | Good for normal runs. Timeouts have to be simulated in front of Medusa. |
 | M10 | Role-based access, SSO, and audit logs need a [commercial licence](https://github.com/medusajs/medusa/blob/v2.25.1/ENTERPRISE-LICENSE.md). | Not used. A secret key has full admin access, so the tool layer is the permission boundary. |
 | M11 | A refund has the status `pending`, `succeeded`, or `failed`, and a failed one disappears from the order. While a refund is being made, the order has a pending change, and Medusa holds a lock on the order for up to 120 seconds. Read in the installed package on 2026-12-23. | An open change seen right after a timeout can be this service's own refund, so `failed` has to wait. |
+| M12 | Medusa answers [HTTP 409](https://github.com/medusajs/medusa/blob/v2.25.1/packages/core/framework/src/http/middlewares/error-handler.ts) for a conflict and says that the request may be repeated. A refund whose key is still in progress is such a conflict (M2), and so is an order lock that is not free in time when Redis holds the locks. With the in-memory locks used here, that is HTTP 500. The lock cases were read in the installed package, not run. | These answers are not a refusal. The refund stays `unknown` and is tried again with the same key. |
 
 ## Chatwoot
 
@@ -54,4 +55,4 @@ The other points are **read, not run**.
 
 ## When upgrading
 
-Read the sources again for M1, M2, M6, M11, C1, C2, C7, and C8, and run `pnpm e2e` and `pnpm e2e:refunds`. The design is unsafe if one of them changes without notice.
+Read the sources again for M1, M2, M6, M11, M12, C1, C2, C7, and C8, and run `pnpm e2e` and `pnpm e2e:refunds`. The design is unsafe if one of them changes without notice.

@@ -7,6 +7,7 @@ import { accept } from '../src/app.ts'
 import { addStaff } from '../src/approval/auth.ts'
 import { runMaintenance } from '../src/jobs/maintenance.ts'
 import { runNextJob, type WorkerDeps } from '../src/jobs/worker.ts'
+import { medusaStore } from '../src/medusa/client.ts'
 import { emptyDb, fakeHelpdesk, fakeStore, NOW, say, scripted, testDb, usd, use } from './helpers.ts'
 
 const db = await testDb()
@@ -137,6 +138,16 @@ test('a refusal counts as failed only when the refund is not on the order', asyn
   await refused.work()
   assert.deepEqual([await refused.states(), refused.chat.status], [['failed'], 'open'])
   assert.match(refused.chat.sent[2]!, /No money has been refunded/)
+})
+
+test('when the store is busy with the order, the refund is tried again and the customer is not told it failed', async (t) => {
+  const s = await approved()
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ message: 'The request conflicted with another request.' }, { status: 409 }))
+  t.mock.method(s.store, 'refund', medusaStore('http://medusa.test', 'key').refund, { times: 1 })
+  await s.work()
+  assert.deepEqual([await s.states(), s.chat.status, s.chat.sent.length], [['unknown'], 'pending', 2])
+  await s.work()
+  assert.deepEqual([await s.states(), s.store.state.refundable.refunds.length], [['executed'], 1])
 })
 
 test('a refund the store has not finished is waited for, and not sent again', async () => {

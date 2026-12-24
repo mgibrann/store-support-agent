@@ -32,7 +32,7 @@ Column lists show what matters, not every column. The full schema is in the [mig
 | `requested_at` | Used for the time limit, also when rechecking |
 | `state` | See the diagram |
 | `decided_by`, `decided_at`, `decision_note` | Set on approval or rejection |
-| `unanswered_at` | When a refund request last got no answer |
+| `unanswered_at` | When a refund request last got no final answer |
 | `medusa_refund_id` | Set once the refund is confirmed |
 | `staff_alerted_at` | Set when staff were told that the refund stays unconfirmed |
 
@@ -84,6 +84,8 @@ A timeout does not say whether the money moved. The executor first reads the ord
 | No refund with this key | It failed, never arrived, or is still being handled | Recheck the policy, and send the same request again with the same key |
 
 A refusal of the retry is not proof of failure. Medusa checks the amount before it looks at the key, so repeating a full refund that already succeeded can be refused as "more than the captured amount". After a refusal the executor reads the order once more, and moves to `failed` only if the refund is still absent and the last request without an answer is more than 150 seconds old. Until then Medusa may still be working on that request (M11).
+
+Not every error is a refusal. HTTP 408, 409, 423, 429, and 500 or above are treated like a timeout: the state becomes `unknown`, and the request is sent again later with the same key (M12).
 
 A `pending` refund blocks its key for up to 15 minutes. After 30 minutes in `unknown`, staff are alerted. A job found in `executing` after a restart is treated as `unknown`.
 

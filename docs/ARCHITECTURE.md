@@ -102,7 +102,7 @@ A proposal moves through `proposed`, `approved`, `executing`, and `executed`, or
 - Approving adds a job, and a worker executes it. Refunds of one order run one at a time.
 - Only the executor calls Medusa's [refund endpoint](https://docs.medusajs.com/api/admin/payments/refund-payment).
 - The recheck uses the time of the request, so a slow approval does not make a valid request too late (P4).
-- The state becomes `executing` before the request is sent. If a call times out, it becomes `unknown`. The executor reads the order before any retry.
+- The state becomes `executing` before the request is sent. If a call times out, or Medusa answers that it is busy, it becomes `unknown`. The executor reads the order before any retry.
 - After a request without an answer, a refund is not called `failed` for 150 seconds, because Medusa may still be working on it (M11).
 - Every 15 seconds, a timer expires old proposals and alerts staff, once, about refunds that are unconfirmed for 30 minutes.
 - Medusa records every refund as made by the service's API key. The person who approved is recorded in this project's audit log, and the refund's note holds the proposal ID.
