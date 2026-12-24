@@ -1,20 +1,43 @@
-import { readFile } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
 import pg from 'pg'
 
 export type Db = pg.Pool
 
-// When a new history starts, a reply or handover still waiting was meant for the old one.
-// Notes are for staff only, so they are still sent.
-export async function discardUnsent(db: Pick<Db, 'query'>, conversationId: number): Promise<void> {
-  await db.query("update outbox set done_at = now() where conversation_id = $1 and done_at is null and kind <> 'note'", [conversationId])
+export type Queryable = Pick<Db, 'query'>
+
+// When a new history starts, a reply or handover still waiting was meant for the old one. A refund's
+// result still counts after the conversation is resolved, but must not reach another customer.
+// Notes and reopening are for staff, so they are always kept.
+export async function discardUnsent(db: Queryable, conversationId: number, because: 'resolved' | 'other_customer'): Promise<void> {
+  const kinds = because === 'resolved' ? ['reply', 'open'] : ['reply', 'open', 'result']
+  await db.query('update outbox set done_at = now() where conversation_id = $1 and done_at is null and kind = any($2)', [conversationId, kinds])
 }
 
 export async function openDb(url: string): Promise<Db> {
   await createDatabaseIfMissing(url)
   const pool = new pg.Pool({ connectionString: url, max: 10 })
   pool.on('error', (error) => console.error('database connection lost:', error.message))
-  await pool.query(await readFile(new URL('./schema.sql', import.meta.url), 'utf8'))
+  await migrate(pool)
   return pool
+}
+
+const MIGRATION_LOCK = 45670001
+
+// Applies the files in migrations/ that this database has not had yet, in order. All of them or none.
+export async function migrate(db: Db): Promise<void> {
+  const folder = new URL('./migrations/', import.meta.url)
+  const files = (await readdir(folder)).filter((file) => file.endsWith('.sql')).sort()
+  await transaction(db, async (client) => {
+    await client.query('select pg_advisory_xact_lock($1)', [MIGRATION_LOCK])
+    await client.query('create table if not exists schema_migrations (name text primary key, applied_at timestamptz not null default now())')
+    const { rows } = await client.query('select name from schema_migrations')
+    const applied = new Set(rows.map((row) => row.name))
+    for (const file of files) {
+      if (applied.has(file)) continue
+      await client.query(await readFile(new URL(file, folder), 'utf8'))
+      await client.query('insert into schema_migrations (name) values ($1)', [file])
+    }
+  })
 }
 
 async function createDatabaseIfMissing(url: string) {

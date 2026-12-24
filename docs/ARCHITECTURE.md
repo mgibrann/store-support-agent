@@ -1,6 +1,6 @@
 # Architecture
 
-This is the intended design. The read-only part (stage 1) is built; proposals, approval, and execution are not. It depends on how Medusa and Chatwoot behave. Those points are listed with their sources in [Upstream facts](UPSTREAM.md) (cited here as M1, C1, and so on) and are tested in stage 0 of the [roadmap](ROADMAP.md).
+The read-only part (stage 1) and refunds (stage 2) are built. The evaluation and later stages are not. The design depends on how Medusa and Chatwoot behave. Those points are listed with their sources in [Upstream facts](UPSTREAM.md) (cited here as M1, C1, and so on) and were tested in stage 0 of the [roadmap](ROADMAP.md).
 
 ## Overview
 
@@ -36,7 +36,7 @@ The shop page is a small page in this project. It signs in a made-up customer an
 2. The handler verifies the signature, stores the message and a job in one transaction, and answers. It does not call the model.
 3. A worker takes the job, loads the conversation, and starts the agent loop.
 4. The agent looks up the customer's orders and asks a question if more than one fits.
-5. The agent calls `propose_refund`. Code checks the [policy](POLICY.md), computes the amount, and either stores a proposal or returns the reason it is not allowed.
+5. The agent calls `propose_refund`. Code checks the [policy](POLICY.md), computes the amount, and either makes a proposal or returns the reason it is not allowed. The proposal is stored together with the reply. If the reply is discarded, so is the proposal.
 6. The customer is told the request is waiting for review. Staff get a private note with a link to the proposal.
 7. Staff approve or reject on the approval page.
 8. The executor reads the order again, rechecks the policy, calls Medusa with the proposal ID as the idempotency key, and confirms the refund from the order.
@@ -66,7 +66,7 @@ If the message cannot be stored, the handler answers 500, which Chatwoot retries
 
 **Jobs live in PostgreSQL**, claimed with `SELECT ... FOR UPDATE SKIP LOCKED`. No separate queue is needed at this size.
 
-**Sending.** The reply and the handover are saved together with the history, and then sent one step at a time. If a step fails, the retry sends only what is left and does not call the model again. A reply or handover that is still unsent when a new history starts is discarded. If the worker crashes after a step but before recording it, that one step is repeated, so the customer can get a reply twice. This is accepted for replies. Refunds have stronger protection, described in the [data model](DATA_MODEL.md).
+**Sending.** The reply and the handover are saved together with the history, and then sent one step at a time. If a step fails, the retry sends only what is left and does not call the model again. A reply or handover that is still unsent when a new history starts is discarded. A refund's result is kept when the conversation is resolved, but is never sent to a different customer: staff get a note instead. What stays unsent because Chatwoot was down is tried again every minute. If the worker crashes after a step but before recording it, that one step is repeated, so the customer can get a reply twice. This is accepted for replies. Refunds have stronger protection, described in the [data model](DATA_MODEL.md).
 
 ## Who the customer is
 
@@ -82,10 +82,10 @@ The service treats a customer as verified only when `conversation.meta.hmac_veri
 | Tool | Input | Does | Changes data |
 |---|---|---|---|
 | `list_my_orders` | None | The 20 newest orders of the verified customer, and how many older ones there are | No |
-| `get_order` | Order number | Items, delivery, payments, and earlier refunds | No |
+| `get_order` | Order number | Items, delivery, payments, earlier refunds, and refund requests with their state | No |
 | `get_policy` | None | The store policy text | No |
 | `get_faq` | None | The [store FAQ](FAQ.md) text | No |
-| `propose_refund` | Order number, line, quantity, reason, customer's words | Stores a refund proposal for staff | A proposal only |
+| `propose_refund` | Order number, line, quantity, reason, customer's words | Makes a refund proposal for staff. A case for a person is handed over by code, whatever the model replies. | A proposal only |
 | `handoff` | Summary | Opens the conversation for staff | Conversation status |
 
 - No tool takes a customer ID. The service sets it from the verified session, so the model cannot ask for someone else's data.
@@ -99,12 +99,15 @@ The service treats a customer as verified only when `conversation.meta.hmac_veri
 
 A proposal moves through `proposed`, `approved`, `executing`, and `executed`, or ends as `rejected`, `expired`, or `failed`. The full state diagram, the constraints, and the recovery from timeouts are in the [data model](DATA_MODEL.md).
 
+- Approving adds a job, and a worker executes it. Refunds of one order run one at a time.
 - Only the executor calls Medusa's [refund endpoint](https://docs.medusajs.com/api/admin/payments/refund-payment).
 - The recheck uses the time of the request, so a slow approval does not make a valid request too late (P4).
-- If a call times out, the state becomes `unknown`. The executor reads the order before any retry.
+- The state becomes `executing` before the request is sent. If a call times out, or Medusa answers that it is busy, it becomes `unknown`. The executor reads the order before any retry.
+- After a request without an answer, a refund is not called `failed` for 150 seconds, because Medusa may still be working on it (M11).
+- Every 15 seconds, a timer expires old proposals and alerts staff, once, about refunds that are unconfirmed for 30 minutes.
 - Medusa records every refund as made by the service's API key. The person who approved is recorded in this project's audit log, and the refund's note holds the proposal ID.
 
-**Messages about the result are fixed templates**, filled in from the confirmed state. The model does not write them, so it cannot announce a refund that did not happen (R10). They are added to the model's history together with the next customer message, so that later replies know about them. They are sent even if staff have taken over the conversation.
+**Messages about the result are fixed templates**, filled in from the confirmed state. The model does not write them, so it cannot announce a refund that did not happen (R10). They are added to the model's history when they are sent, so that later replies know about them. The prompt says that they come from the system: without that, the model took them for its own mistake and apologised, in 6 of 10 tries, and in 0 of 10 with it (`claude-haiku-5-5`, 2026-12-23). They are sent even if staff have taken over the conversation.
 
 ## Agent loop
 
@@ -177,13 +180,15 @@ Medusa's role-based access, SSO, and audit logs are [Enterprise features](https:
 
 ## Approval page
 
-One list of waiting proposals and one page per proposal. The page shows the order line, the computed amount, the delivery date, the result of each policy check, the customer's own words, and a link to the conversation. Staff approve, or reject with a reason.
+One list of waiting proposals and one page per proposal, served by the same process on its own port. The page shows the order line, the computed amount, the delivery date, the result of each policy check against the store at that moment, the customer's own messages, a link to the conversation, the audit log, and the model and tool calls behind the request. Staff approve, or reject with a reason. The approve button is missing when a check fails or the store cannot be read.
+
+Staff accounts are in this service's own table, with passwords hashed by scrypt, and are added with `pnpm staff:add <email>`. A session is a signed cookie that lasts 8 hours. Signing out removes it from the browser, but a copy made before that keeps working until it expires. That is accepted while the page listens on this computer only. Five wrong passwords block an address for a minute.
 
 It is server-rendered and has no design work in version 1. The list is the staff's work queue; the private note in Chatwoot is only a pointer.
 
 ## Tracing
 
-Every run, model call, tool call, and change of a proposal is stored in PostgreSQL ([tables](DATA_MODEL.md#tables)). From stage 2, one page shows the trace of a proposal from the customer's message to the refund. Secrets are never stored in a trace.
+Every run, model call, tool call, and change of a proposal is stored in PostgreSQL ([tables](DATA_MODEL.md#tables)). The page of a proposal shows its trace, from the customer's message to the refund. Secrets are never stored in a trace.
 
 ## Stack
 
@@ -209,8 +214,9 @@ Chosen at the start of stage 1:
 | `CHATWOOT_WIDGET_TOKEN`, `CHATWOOT_IDENTITY_KEY` | Shop page: showing the widget and signing the customer's identity |
 | `LLM_BASE_URL`, `MODEL_ID`, `MODEL_EFFORT` | Which gateway and model |
 | `SUMOPOD_API_KEY` | Model access |
-| `PORT`, `SHOP_PORT` | Where the service (4567) and the shop page (8000) listen |
-| `SESSION_SECRET` | Staff login, from stage 2 |
+| `PORT`, `SHOP_PORT`, `APPROVAL_PORT` | Where the webhook (4567), the shop page (8000), and the approval page (4600) listen |
+| `APPROVAL_URL` | The approval page's address, used in notes to staff |
+| `SESSION_SECRET` | Signs the staff session, at least 32 characters |
 
 The service and the shop page check the ones they need at startup and stop if one is missing. `pnpm setup-env` writes them to a local `.env` file that is not committed.
 
@@ -219,23 +225,27 @@ The service and the shop page check the ones they need at startup and stop if on
 | Level | Covers | Calls a model |
 |---|---|---|
 | Unit | Each row of the policy decision table, amounts, signature check | No |
-| Integration | Duplicate webhook, staff takeover, newer message, change of identity; from stage 2 double approval, timeout before and after the refund, restart during a refund | No, uses a scripted model |
-| End to end | A visitor using the real widget, Chatwoot, and Medusa | Uses the model when a key is set, otherwise a stand-in |
+| Integration | Duplicate webhook, staff takeover, newer message, change of identity, double approval, timeout before and after the refund, restart during a refund, expiry, the approval page | No, uses a scripted model and a made-up store |
+| End to end | A visitor using the real widget, Chatwoot, and Medusa; for refunds also staff approving, and lost requests | Uses the model when a key is set, otherwise a stand-in |
 | Contract | Each fact in [Upstream facts](UPSTREAM.md) that safety depends on, against the running applications | No |
 | Evaluation | Behaviour of the whole agent, see the [evaluation plan](EVALUATION.md) | Yes |
 
-Timeouts are produced by a small proxy in front of Medusa that can drop a request before or after it is delivered.
+Timeouts are produced by a small [proxy](../scripts/stage2/fault-proxy.ts) in front of Medusa that can lose a request before it is delivered, or the answer afterwards.
 
 ## Layout
 
 ```
 src/
-  chatwoot/  agent/  tools/  medusa/  jobs/    built in stage 1
-  policy/  actions/  approval/  trace/         stage 2
+  chatwoot/  medusa/     the two applications
+  agent/  tools/         model loop, and what the model can do
+  policy/  actions/      refund rules, proposals, executor, fixed messages
+  approval/              pages for staff
+  jobs/                  worker and timer
+  migrations/            database schema, applied at startup
 shop/        demo shop page with the chat widget
 scripts/     setup, seed data, and checks against the running applications
 test/        unit and integration tests
-eval/        stage 3: scenarios, fault proxy, runner, reports
+eval/        stage 3: scenarios, runner, reports
 infra/       local Chatwoot and Medusa, with pinned versions
 docs/
 ```

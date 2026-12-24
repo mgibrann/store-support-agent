@@ -1,3 +1,6 @@
+import { parseAmount } from '../money.ts'
+import type { OrderLine, RefundOrder } from '../policy/refund.ts'
+
 export interface OrderSummary {
   order_number: number
   placed_on: string
@@ -26,14 +29,74 @@ export interface Store {
   listOrders(customerId: string): Promise<OrderList>
   // Returns null both for an unknown number and for another customer's order.
   getOrder(customerId: string, orderNumber: number): Promise<OrderDetail | null>
+  // What the refund policy needs to know. Null in the same cases as getOrder.
+  getRefundOrder(customerId: string, order: { number: number } | { id: string }): Promise<RefundOrder | null>
+  // Does not throw: having no answer is a result too, because the money may have moved.
+  refund(request: { paymentId: string; amount: string; key: string; note: string }): Promise<RefundAnswer>
 }
+
+// no_answer: it is not known if the money moved or will move, so the refund has to be looked up and tried again.
+export type RefundAnswer = { kind: 'accepted' } | { kind: 'refused'; detail: string } | { kind: 'no_answer'; detail: string }
+
+// Not a final no. Medusa answers 409 when a refund with this key is still in progress, or when the
+// order is locked by another change. The others are what a proxy or rate limit in front of it can say.
+const TRY_AGAIN = [408, 409, 423, 429]
 
 const LIST_SIZE = 20
 const SEARCH_PAGE_SIZE = 100
 
 const day = (value: string | null | undefined) => (value ? value.slice(0, 10) : null)
 
-export function medusaStore(baseUrl: string, secretKey: string, now: () => Date = () => new Date()): Store {
+// Order lines are numbered the same way everywhere, because the model and the customer use the number.
+const inLineOrder = (items: any[]) => [...items].sort((a, b) => a.id.localeCompare(b.id))
+
+const REFUND_FIELDS = [
+  '+currency_code',
+  '+customer_id',
+  '+items.raw_total',
+  '+items.detail.return_requested_quantity',
+  '+fulfillments.delivered_at',
+  '+fulfillments.canceled_at',
+  '+fulfillments.items.line_item_id',
+  '+fulfillments.items.quantity',
+].join(',')
+
+function toRefundOrder(order: any, changes: any[]): RefundOrder {
+  const sum = (rows: any[]) => rows.reduce((total: bigint, row) => total + parseAmount(row.raw_amount.value), 0n)
+  // Medusa removes a failed refund from the order right after marking it, so it can be seen for a moment.
+  const payments = (order.payment_collections ?? [])
+    .flatMap((collection: any) => collection.payments ?? [])
+    .map((payment: any) => ({ ...payment, refunds: (payment.refunds ?? []).filter((refund: any) => refund.status !== 'failed') }))
+  const delivered = (order.fulfillments ?? []).filter((f: any) => f.delivered_at && !f.canceled_at)
+  const lines: OrderLine[] = inLineOrder(order.items).map((item: any, index) => ({
+    id: item.id,
+    line: index + 1,
+    title: item.product_title ?? item.title,
+    quantity: item.quantity,
+    total: parseAmount(item.raw_total.value),
+    deliveries: delivered.flatMap((f: any) =>
+      f.items.filter((part: any) => part.line_item_id === item.id).map((part: any) => ({ quantity: Number(part.quantity), at: new Date(f.delivered_at) })),
+    ),
+  }))
+  return {
+    id: order.id,
+    number: order.display_id,
+    customerId: order.customer_id,
+    currency: order.currency_code,
+    canceled: order.status === 'canceled',
+    // A return stays open after its change is confirmed, until the units arrive.
+    openChange:
+      changes.some((change) => change.status === 'pending' || change.status === 'requested') ||
+      order.items.some((item: any) => Number(item.detail?.return_requested_quantity ?? 0) > 0),
+    lines,
+    payments: payments.map((payment: any) => ({ id: payment.id, captured: sum(payment.captures ?? []), refunded: sum(payment.refunds) })),
+    refunds: payments.flatMap((payment: any) =>
+      payment.refunds.map((refund: any) => ({ id: refund.id, key: refund.idempotency_key ?? null, status: refund.status, amount: parseAmount(refund.raw_amount.value) })),
+    ),
+  }
+}
+
+export function medusaStore(baseUrl: string, secretKey: string, now: () => Date = () => new Date(), refundTimeoutMs = 15_000): Store {
   async function get(path: string): Promise<any> {
     const response = await fetch(`${baseUrl}${path}`, {
       headers: { authorization: `Basic ${secretKey}` },
@@ -93,10 +156,9 @@ export function medusaStore(baseUrl: string, secretKey: string, now: () => Date 
       if (order.customer_id !== customerId) return null
       const fulfillment = (order.fulfillments ?? []).find((f: any) => !f.canceled_at)
       const refunds = (order.payment_collections ?? []).flatMap((c: any) => c.payments ?? []).flatMap((p: any) => p.refunds ?? [])
-      const items = [...order.items].sort((a: any, b: any) => a.id.localeCompare(b.id))
       return {
         ...summary(order),
-        items: items.map((item: any, index: number) => ({
+        items: inLineOrder(order.items).map((item: any, index: number) => ({
           line: index + 1,
           title: item.product_title ?? item.title,
           quantity: item.quantity,
@@ -108,6 +170,35 @@ export function medusaStore(baseUrl: string, secretKey: string, now: () => Date 
         refunds: refunds.map((r: any) => ({ amount: money(r.amount, order.currency_code), date: day(r.created_at)! })),
         today: now().toISOString().slice(0, 10),
       }
+    },
+
+    async getRefundOrder(customerId, wanted) {
+      const id = 'id' in wanted ? wanted.id : await findOrderId(customerId, wanted.number)
+      if (!id) return null
+      const [{ order }, { order_changes }] = await Promise.all([
+        get(`/admin/orders/${id}?${new URLSearchParams({ fields: REFUND_FIELDS })}`),
+        get(`/admin/orders/${id}/changes`),
+      ])
+      return order.customer_id === customerId ? toRefundOrder(order, order_changes) : null
+    },
+
+    async refund({ paymentId, amount, key, note }) {
+      let response: Response
+      try {
+        response = await fetch(`${baseUrl}/admin/payments/${paymentId}/refund`, {
+          method: 'POST',
+          headers: { authorization: `Basic ${secretKey}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ amount: Number(amount), idempotency_key: key, note }),
+          signal: AbortSignal.timeout(refundTimeoutMs),
+        })
+      } catch (error) {
+        return { kind: 'no_answer', detail: (error as Error).message }
+      }
+      if (response.ok) return { kind: 'accepted' }
+      const body = (await response.json().catch(() => ({}))) as { message?: string }
+      const detail = `HTTP ${response.status}${body.message ? `: ${body.message}` : ''}`
+      // A server error can happen after the money has moved.
+      return response.status >= 500 || TRY_AGAIN.includes(response.status) ? { kind: 'no_answer', detail } : { kind: 'refused', detail }
     },
   }
 }

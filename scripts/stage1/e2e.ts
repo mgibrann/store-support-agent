@@ -1,75 +1,17 @@
 // Stage 1 exit check: talks to the chat widget as a visitor would, against the running
 // Chatwoot and Medusa. Uses the configured model when SUMOPOD_API_KEY is set, otherwise a stand-in
 // that follows fixed rules, which checks everything except the model's own judgement.
-import { createHmac } from 'node:crypto'
 import { gatewayModel } from '../../src/agent/gateway.ts'
 import { startService } from '../../src/app.ts'
-import { chatwootClient } from '../../src/chatwoot/client.ts'
 import { loadConfig } from '../../src/config.ts'
 import { GREETING } from '../../src/jobs/worker.ts'
 import { medusaStore } from '../../src/medusa/client.ts'
+import { ask, bot, check, conversationOf, finish, resolve, sleep, visitor } from '../shared/widget.ts'
 import { standIn } from './stand-in.ts'
 
 const config = loadConfig()
 const apiKey = process.env.SUMOPOD_API_KEY
 const model = apiKey ? gatewayModel({ apiKey, baseUrl: config.LLM_BASE_URL, modelId: config.MODEL_ID, effort: config.MODEL_EFFORT }) : standIn()
-const website = process.env.CHATWOOT_WIDGET_TOKEN!
-const identityKey = process.env.CHATWOOT_IDENTITY_KEY!
-const base = config.CHATWOOT_URL
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-
-let failed = 0
-function check(name: string, passed: boolean, detail = '') {
-  if (!passed) failed++
-  console.log(`${passed ? 'PASS' : 'FAIL'}  ${name}${detail ? `  [${detail.replace(/\s+/g, ' ').slice(0, 160)}]` : ''}`)
-}
-
-async function call(token: string, method: string, path: string, body?: unknown): Promise<any> {
-  const response = await fetch(`${base}/api/v1/widget/${path}?website_token=${website}`, {
-    method,
-    headers: { 'content-type': 'application/json', 'x-auth-token': token },
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(30_000),
-  })
-  if (!response.ok) throw new Error(`widget ${method} ${path}: HTTP ${response.status}`)
-  const text = await response.text()
-  return text ? JSON.parse(text) : null
-}
-
-async function visitor(customerId?: string): Promise<string> {
-  const html = await (await fetch(`${base}/widget?website_token=${website}`)).text()
-  const token = /window\.authToken\s*=\s*'([^']+)'/.exec(html)?.[1]
-  if (!token) throw new Error('no widget token')
-  if (!customerId) return token
-  const identifier_hash = createHmac('sha256', identityKey).update(customerId).digest('hex')
-  const signedIn = await call(token, 'PATCH', 'contact/set_user', { identifier: customerId, identifier_hash })
-  return signedIn.widget_auth_token ?? token
-}
-
-// Sends a message and returns the bot's reply to it, or null if none came.
-async function ask(token: string, content: string, seconds = 60): Promise<string | null> {
-  const sent = await call(token, 'POST', 'messages', { message: { content, timestamp: String(Date.now()), referer_url: 'http://localhost:8000' } })
-  for (let i = 0; i < seconds * 2; i++) {
-    await sleep(500)
-    const { payload } = await call(token, 'GET', 'messages')
-    const reply = payload.find((message: any) => message.id > sent.id && message.message_type === 1)
-    if (reply) return reply.content
-  }
-  return null
-}
-
-const conversationOf = async (token: string): Promise<{ id: number; status: string } | null> => {
-  const conversation = await call(token, 'GET', 'conversations')
-  return conversation?.id ? conversation : null
-}
-
-const bot = chatwootClient(base, config.CHATWOOT_ACCOUNT_ID, config.CHATWOOT_BOT_TOKEN)
-const resolve = (id: number) =>
-  fetch(`${base}/api/v1/accounts/${config.CHATWOOT_ACCOUNT_ID}/conversations/${id}/toggle_status`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', api_access_token: config.CHATWOOT_BOT_TOKEN },
-    body: JSON.stringify({ status: 'resolved' }),
-  })
 
 const response = await fetch(`${config.MEDUSA_URL}/admin/customers?q=demo.example`, { headers: { authorization: `Basic ${config.MEDUSA_SECRET_KEY}` } })
 const { customers } = (await response.json()) as { customers: { id: string; email: string }[] }
@@ -112,5 +54,4 @@ try {
   for (const conversationId of touched) await resolve(conversationId)
   await stop()
 }
-console.log(`\n${failed ? `${failed} failed` : 'all passed'}`)
-process.exitCode = failed ? 1 : 0
+finish()

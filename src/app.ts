@@ -1,5 +1,6 @@
 import http from 'node:http'
 import type { Model } from './agent/types.ts'
+import { approvalServer } from './approval/server.ts'
 import { chatwootClient } from './chatwoot/client.ts'
 import { readPayload, signatureIsValid, type Incoming } from './chatwoot/webhook.ts'
 import { codeVersion, type Config } from './config.ts'
@@ -15,7 +16,7 @@ export async function accept(db: Db, incoming: Incoming, deliveryId: string | nu
     if (incoming.kind === 'resolved') {
       // The next time this conversation is opened, the agent starts a new history.
       await client.query('update conversations set session = session + 1 where id = $1', [incoming.conversationId])
-      await discardUnsent(client, incoming.conversationId)
+      await discardUnsent(client, incoming.conversationId, 'resolved')
       return
     }
     const stored = await client.query(
@@ -61,21 +62,41 @@ export async function startService(config: Config, model: Model): Promise<() => 
   const db = await openDb(config.DATABASE_URL)
   // A job left running means the service stopped in the middle of it.
   await db.query("update jobs set state = 'queued' where state = 'running'")
+  const now = () => new Date()
+  const store = medusaStore(config.MEDUSA_URL, config.MEDUSA_SECRET_KEY, now)
+  const approvalUrl = config.APPROVAL_URL.replace(/\/$/, '')
   const stopWorker = startWorker({
     db,
     model,
     codeVersion: codeVersion(),
-    store: medusaStore(config.MEDUSA_URL, config.MEDUSA_SECRET_KEY),
+    store,
+    approvalUrl,
+    now,
     helpdesk: chatwootClient(config.CHATWOOT_URL, config.CHATWOOT_ACCOUNT_ID, config.CHATWOOT_BOT_TOKEN),
   })
-  const server = webhookServer(db, config.CHATWOOT_BOT_SECRET, config.CHATWOOT_ACCOUNT_ID)
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(config.PORT, '127.0.0.1', resolve)
+  const approval = approvalServer({
+    db,
+    store,
+    sessionSecret: config.SESSION_SECRET,
+    url: approvalUrl,
+    conversationUrl: (id) => `${config.CHATWOOT_URL}/app/accounts/${config.CHATWOOT_ACCOUNT_ID}/conversations/${id}`,
+    now,
   })
+  const servers = [
+    [webhookServer(db, config.CHATWOOT_BOT_SECRET, config.CHATWOOT_ACCOUNT_ID), config.PORT],
+    [approval, config.APPROVAL_PORT],
+  ] as const
+  for (const [server, port] of servers) {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(port, '127.0.0.1', resolve)
+    })
+  }
   return async () => {
-    server.closeAllConnections()
-    server.close()
+    for (const [server] of servers) {
+      server.closeAllConnections()
+      server.close()
+    }
     await stopWorker()
     await db.end()
   }

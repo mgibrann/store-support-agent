@@ -1,12 +1,12 @@
-// Needs the PostgreSQL from infra/medusa, like worker.test.ts.
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
 import { after, test } from 'node:test'
 import { webhookServer } from '../src/app.ts'
-import { openDb, type Db } from '../src/db.ts'
+import type { Db } from '../src/db.ts'
+import { testDb } from './helpers.ts'
 
-const db = await openDb(process.env.TEST_DATABASE_URL ?? 'postgres://postgres:medusa-local-only@localhost:5434/support_agent_test')
+const db = await testDb()
 after(() => db.end())
 
 async function post(store: Db, body: string, { secret = 'secret', path = '/webhook' } = {}) {

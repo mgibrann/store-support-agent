@@ -1,19 +1,20 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { runAgent, type Recorder } from '../src/agent/loop.ts'
-import { runTool, TOOL_DEFINITIONS, type ToolContext } from '../src/tools/index.ts'
-import { broken, fakeStore, say, scripted, use } from './helpers.ts'
+import { runTool, TOOL_DEFINITIONS } from '../src/tools/index.ts'
+import { broken, fakeStore, say, scripted, toolContext as context, use } from './helpers.ts'
 
 const silent: Recorder = { modelCall: async () => {}, toolCall: async () => {} }
-const context = (customerId: string | null): ToolContext => ({ store: fakeStore(), customerId, handoffSummary: null })
+const REFUND = '{"order_number":7,"line":1,"quantity":1,"reason":"damaged","customer_words":"It is broken"}'
 const signal = () => AbortSignal.timeout(5000)
 
 test('tools: an unverified visitor gets no order data and the store is not asked', async () => {
-  const ctx = context(null)
-  for (const [name, args] of [['list_my_orders', '{}'], ['get_order', '{"order_number":7}']] as const) {
+  const store = fakeStore()
+  const ctx = context(null, store)
+  for (const [name, args] of [['list_my_orders', '{}'], ['get_order', '{"order_number":7}'], ['propose_refund', REFUND]] as const) {
     assert.deepEqual(JSON.parse((await runTool(name, args, ctx)).result), { error: 'not_verified' })
   }
-  assert.deepEqual((ctx.store as ReturnType<typeof fakeStore>).asked, [])
+  assert.deepEqual(store.asked, [])
 })
 
 test("tools: another customer's order looks like a missing one", async () => {

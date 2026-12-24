@@ -2,11 +2,20 @@ import { readFile } from 'node:fs/promises'
 import { z } from 'zod'
 import type { Store } from '../medusa/client.ts'
 import type { ToolDefinition } from '../agent/types.ts'
+import type { ProposalDraft } from '../actions/proposals.ts'
+import type { PriorProposal } from '../policy/refund.ts'
+import { NOT_FOUND, NOT_VERIFIED, proposeRefund, refundInput } from './propose-refund.ts'
 
 export interface ToolContext {
   store: Store
   // Set by the service from the verified session. The model cannot choose it.
   customerId: string | null
+  now: () => Date
+  // Refund requests stored earlier, by order.
+  requestsFor(customerId: string, orderNumber: number): Promise<{ line: number; quantity: number; amount: string; state: string }[]>
+  proposalsForOrder(orderId: string): Promise<PriorProposal[]>
+  // Requests made in this run. They are stored when the reply is.
+  drafts: ProposalDraft[]
   handoffSummary: string | null
 }
 
@@ -17,7 +26,6 @@ interface Tool {
 }
 
 const nothing = z.strictObject({})
-const NOT_VERIFIED = { error: 'not_verified' }
 
 // The file starts with notes for people who read the repository. The model gets the sections only.
 async function sections(file: string): Promise<string> {
@@ -32,12 +40,19 @@ export const TOOLS: Record<string, Tool> = {
     run: async (_input, { store, customerId }) => (customerId ? store.listOrders(customerId) : NOT_VERIFIED),
   },
   get_order: {
-    description: 'Items, delivery, payment, and refunds of one of the customer\'s orders, by its order number.',
+    description: "Items, delivery, payment, refunds, and refund requests with their current state, for one of the customer's orders, by its order number.",
     input: z.strictObject({ order_number: z.number().int() }),
-    run: async ({ order_number }, { store, customerId }) => {
+    run: async ({ order_number }, { store, customerId, requestsFor }) => {
       if (!customerId) return NOT_VERIFIED
-      return (await store.getOrder(customerId, order_number)) ?? { error: 'order_not_found' }
+      const order = await store.getOrder(customerId, order_number)
+      return order ? { ...order, refund_requests: await requestsFor(customerId, order_number) } : NOT_FOUND
     },
+  },
+  propose_refund: {
+    description:
+      "Asks staff to refund units of one order line. Code checks the store's rules and works out the amount, and staff decide. Nothing is refunded by this tool. Use it for every refund request once the order, the line, the number of units, and the reason are known, also when you expect it to be refused.",
+    input: refundInput,
+    run: proposeRefund,
   },
   get_faq: {
     description: "The store's answers to general questions about shipping, payment, accounts, and contact.",

@@ -2,7 +2,7 @@
 
 A customer support agent added to an existing online store. It answers questions about the store and about orders, prepares changes to orders, and carries out the risky ones only after a staff member approves.
 
-> **Status: stage 1, read only, done.** The agent answers store questions, looks up a verified customer's orders, and hands over to a person. It passes an end-to-end check with the default model ([details](docs/ROADMAP.md#stage-1-status)). Refunds are not built, and how often the agent is right has not been measured.
+> **Status: stage 2, refunds, done.** The agent answers store questions, looks up a verified customer's orders, and asks staff for refunds. After approval, code makes the refund and tells the customer. This passes an end-to-end check with the default model, including a refund request and an answer that get lost on the way ([details](docs/ROADMAP.md#stage-2-status)). How often the agent is right has not been measured.
 
 ## The idea
 

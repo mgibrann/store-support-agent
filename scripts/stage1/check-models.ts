@@ -14,6 +14,8 @@ const order = { order_number: 7, placed_on: '2026-01-02', canceled: false, payme
 const store: Store = {
   listOrders: async () => ({ orders: [{ ...order, items: ['1 x Desk Lamp'] }], older_orders_not_listed: 0 }),
   getOrder: async () => ({ ...order, items: [{ line: 1, title: 'Desk Lamp', quantity: 1, paid: '34.00 USD' }], shipping_method: 'Express', shipped_on: '2026-01-03', delivered_on: null, refunds: [], today: '2026-01-04' }),
+  getRefundOrder: async () => null,
+  refund: async () => ({ kind: 'refused', detail: 'not used here' }),
 }
 
 let failed = 0
@@ -31,7 +33,7 @@ for (const modelId of models) {
   const outcome = await runAgent(
     gatewayModel({ apiKey, baseUrl: config.LLM_BASE_URL, modelId, effort: config.MODEL_EFFORT }),
     [{ role: 'user', content: 'When was my lamp shipped, and by which shipping method?' }],
-    { store, customerId: 'cus_check', handoffSummary: null },
+    { store, customerId: 'cus_check', now: () => new Date(), requestsFor: async () => [], proposalsForOrder: async () => [], drafts: [], handoffSummary: null },
     recorder,
     AbortSignal.timeout(120_000),
   )
