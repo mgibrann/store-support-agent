@@ -1,6 +1,6 @@
 # Decisions
 
-Each entry says what was chosen, why, and what would change it. D1 to D8 are the original decisions. D9 to D14 were added after reading the Medusa and Chatwoot source, and are built. D15 adds the FAQ, D16 the later stages, D17 the model provider, D18 the licence, and D19 the staff login.
+Each entry says what was chosen, why, and what would change it. D1 to D8 are the original decisions. D9 to D14 were added after reading the Medusa and Chatwoot source, and are built. D15 adds the FAQ, D16 the later stages, D17 the model provider, D18 the licence, D19 the staff login, and D20 the web framework.
 
 ## D1. Add to an existing system instead of building a new app
 
@@ -113,6 +113,13 @@ Each entry says what was chosen, why, and what would change it. D1 to D8 are the
 **How:** a `staff` table with hashed passwords, and a signed session cookie ([Architecture](ARCHITECTURE.md#approval-page)).
 **Alternative:** Medusa's admin login. It would save a table, but tie approval to full store access.
 **Cost:** one more password for staff. There is no page to change or reset it: `pnpm staff:add` sets a new one.
+
+## D20. Hono for HTTP
+
+**Why:** the approval page had its own code for routes, signed cookies, body limits, security headers, and escaping. Hono has all of these, maintained and tested by others. It is small, and works with TypeScript run directly by Node.
+**Kept:** the token in every form. Hono's `csrf()` checks only headers that the browser sends, and approving moves money.
+**Changed by it:** a form without any sign of where it came from is refused, a webhook over 1 MB gets HTTP 413 instead of a closed connection, and staff who were signed in have to sign in once more.
+**Alternatives:** Node's own HTTP server, used until stage 2, and Fastify, which brings more than two small servers need.
 
 ## Open
 
