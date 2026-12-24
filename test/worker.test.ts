@@ -1,27 +1,13 @@
-// Needs the PostgreSQL from infra/medusa. Uses its own database, which it empties.
 import assert from 'node:assert/strict'
 import { after, beforeEach, test } from 'node:test'
 import { accept } from '../src/app.ts'
 import type { Helpdesk } from '../src/chatwoot/client.ts'
-import { openDb } from '../src/db.ts'
 import { FALLBACK, GREETING, runNextJob, type WorkerDeps } from '../src/jobs/worker.ts'
-import { fakeStore, say, scripted, use } from './helpers.ts'
+import { emptyDb, fakeHelpdesk, fakeStore, NOW, say, scripted, testDb, use } from './helpers.ts'
 
-const db = await openDb(process.env.TEST_DATABASE_URL ?? 'postgres://postgres:medusa-local-only@localhost:5434/support_agent_test')
+const db = await testDb()
 after(() => db.end())
-beforeEach(() => db.query('truncate outbox, jobs, messages, model_calls, tool_calls, webhook_events, runs, conversations restart identity'))
-
-function fakeHelpdesk() {
-  const sent: string[] = []
-  const state = { status: 'pending', sent }
-  const helpdesk: Helpdesk = {
-    status: async () => state.status,
-    reply: async (_id, content) => void sent.push(content),
-    note: async (_id, content) => void sent.push(`note: ${content}`),
-    handOver: async () => void (state.status = 'open'),
-  }
-  return { helpdesk, state }
-}
+beforeEach(() => emptyDb(db))
 
 const incoming = (messageId: number, content: string, customerId: string | null = 'cus_andi') =>
   accept(db, { kind: 'message', messageId, conversationId: 9, customerId, content }, 'delivery')
@@ -30,7 +16,7 @@ async function drain(deps: WorkerDeps) {
   while (await runNextJob(deps));
 }
 
-const deps = (model: ReturnType<typeof scripted>, helpdesk: Helpdesk): WorkerDeps => ({ db, model, helpdesk, store: fakeStore(), codeVersion: 'test' })
+const deps = (model: ReturnType<typeof scripted>, helpdesk: Helpdesk): WorkerDeps => ({ db, model, helpdesk, store: fakeStore(), codeVersion: 'test', approvalUrl: 'http://approval.test', now: () => NOW })
 
 test('the same delivery twice gives one reply, and only the first reply introduces the assistant', async () => {
   const { helpdesk, state } = fakeHelpdesk()
