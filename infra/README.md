@@ -50,7 +50,7 @@ set -a; . ./.env.admin; set +a
 cd app && npx medusa user -e "$MEDUSA_ADMIN_EMAIL" -p "$MEDUSA_ADMIN_PASSWORD"
 ```
 
-## Support agent (port 4567) and demo shop (http://localhost:8000)
+## Support agent (port 4567), approval page (http://localhost:4600), and demo shop (http://localhost:8000)
 
 With both applications running, from the repository root:
 
@@ -60,14 +60,22 @@ pnpm setup-env                # writes .env, and creates a secret API key in Med
 pnpm seed                     # adds the region, products, customers, and orders, once
 ```
 
-Add a [SumoPod API key](https://docs.sumopod.com/guides/ai/create-api-key), ideally with a credit limit, after `SUMOPOD_API_KEY=` in `.env`. Then, in two terminals:
+Add a [SumoPod API key](https://docs.sumopod.com/guides/ai/create-api-key), ideally with a credit limit, after `SUMOPOD_API_KEY=` in `.env`. Add yourself as staff, which prints a password once:
 
 ```sh
-pnpm start                    # the agent; needs the key
+pnpm staff:add you@example.com
+```
+
+Then, in two terminals:
+
+```sh
+pnpm start                    # the agent and the approval page; needs the key
 pnpm shop                     # the demo shop page
 ```
 
-Open the shop page, sign in as one of the made-up customers, and ask about an order.
+Open the shop page, sign in as one of the made-up customers, and ask about an order, or for a refund of a broken item from a delivered one. The request then waits on the approval page.
+
+If `.env` is from before stage 2, run `pnpm setup-env` again. It adds the missing settings and keeps the others.
 
 ## Tests and checks of the agent
 
@@ -77,6 +85,7 @@ Open the shop page, sign in as one of the made-up customers, and ask about an or
 | `pnpm typecheck` | Nothing | Checks types |
 | `pnpm check:orders` | Medusa, seed data | A customer sees only their own orders |
 | `pnpm e2e` | Both applications, seed data, and `pnpm start` not running | Talks to the chat widget as a visitor. Uses the model if a key is set, otherwise a stand-in. |
+| `pnpm e2e:refunds` | As `pnpm e2e` | Three customers ask for a refund, staff approve, and two refunds meet a lost request or answer. Adds customers and orders to the store on every run. |
 | `pnpm check:models` | The key | Calls each of the three models a few times, over two tool steps |
 
 `scripts/stage1/with-medusa.sh <command>` starts Medusa for one command and stops it afterwards.

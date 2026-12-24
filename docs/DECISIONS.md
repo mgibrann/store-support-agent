@@ -1,6 +1,6 @@
 # Decisions
 
-Each entry says what was chosen, why, and what would change it. D1 to D8 are the original decisions. D9 to D14 were added after reading the Medusa and Chatwoot source and are **proposed**, until stage 0 is done. D15 adds the FAQ, D16 the later stages, D17 the model provider, and D18 the licence.
+Each entry says what was chosen, why, and what would change it. D1 to D8 are the original decisions. D9 to D14 were added after reading the Medusa and Chatwoot source, and are built. D15 adds the FAQ, D16 the later stages, D17 the model provider, D18 the licence, and D19 the staff login.
 
 ## D1. Add to an existing system instead of building a new app
 
@@ -107,12 +107,18 @@ Each entry says what was chosen, why, and what would change it. D1 to D8 are the
 **Why:** short and widely used, and the same licence as the Medusa starter code in this repository.
 **Note:** the code in `infra/medusa/app` keeps its own [licence file](../infra/medusa/app/LICENSE), with Medusa's copyright.
 
+## D19. Staff sign in with an account of this service
+
+**Why:** the audit log needs to know who approved, and approving should not need admin access to the store.
+**How:** a `staff` table with hashed passwords, and a signed session cookie ([Architecture](ARCHITECTURE.md#approval-page)).
+**Alternative:** Medusa's admin login. It would save a table, but tie approval to full store access.
+**Cost:** one more password for staff. There is no page to change or reset it: `pnpm staff:add` sets a new one.
+
 ## Open
 
 | Question | Proposed answer | Needed by |
 |---|---|---|
 | Default model and budget | `claude-haiku-5-5`, under $10 for one full evaluation ([estimate](EVALUATION.md#size-and-cost-of-a-full-run)) | Stage 1 |
-| Policy details added in [Store policy](POLICY.md): shipping not refunded, 48-hour expiry, rejection is final, partial quantities | As written there | Stage 2 |
-| How staff sign in to the approval page | Own table of staff with a password. Using Medusa's admin login is the alternative. | Stage 2 |
+| Policy details added in [Store policy](POLICY.md): shipping not refunded, 48-hour expiry, rejection is final, partial quantities | As written there. Built that way, and not confirmed by the project owner. | Stage 3 |
 | Hosting for the demo | None yet | Stage 5 |
 | Whether to support Indonesian in the chat | English only in version 1. It would need its own scenarios. | After stage 3 |

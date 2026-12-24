@@ -40,7 +40,7 @@ Do these first.
 - [x] Medusa and Chatwoot run together on the development machine. *(2026-12-22: about 2.3 GB of memory, most of it Medusa's dev server and Chatwoot's two processes.)*
 - [x] An agent bot can post a private note and hand a conversation to staff. *(2026-12-22.)*
 - [ ] Staff can see a pending conversation and its private note without extra steps.
-- [ ] A line's price after discount and tax can be read from the order, and matches rule P5. *(The fields are there. The starter data has no tax and no discount, so the amounts are not tested.)*
+- [ ] A line's price after discount and tax can be read from the order, and matches rule P5. *(2026-12-23: right for an order with a 10% promotion. Not tested with tax.)*
 - [x] A past delivery date can be written with SQL, and Medusa shows it. *(2026-12-22, `fulfillment.delivered_at`.)*
 - [x] The database can be reset to a snapshot while Medusa keeps running. *(2026-12-22: 0.5 s with `DROP DATABASE ... WITH (FORCE)` and `CREATE DATABASE ... TEMPLATE`, with a small data set. Medusa logs connection errors and reconnects.)*
 - [ ] Medusa's [preview MCP plugin](https://www.npmjs.com/package/@medusajs/commerce-mcp-plugin) installs on the pinned version and works for setup A. If not, write a generic request tool.
@@ -55,7 +55,7 @@ Do these first.
 
 The result of each check is written down with the date and the version, here or in [Upstream facts](UPSTREAM.md).
 
-The starter's data uses euros and European countries. The store's own [seed data](../scripts/stage1/seed-store.ts), matching the [FAQ](FAQ.md), adds a US dollar region, products, two made-up customers, and four orders.
+The starter's data uses euros and European countries. The store's own [seed data](../scripts/shared/shop-data.ts), matching the [FAQ](FAQ.md), adds a US dollar region, products, two made-up customers, and four orders.
 
 ## Stage 1 status
 
@@ -67,6 +67,25 @@ The starter's data uses euros and European countries. The store's own [seed data
 - [x] `pnpm e2e` passes with the default model: 7 checks, and the full replies match the seed data. Over its 5 replies, a reply took 2.6 s on average and 3.0 s at most, and 14,453 of 15,899 input tokens were cached. *(2026-12-22.)*
 
 In that run, the reply about a shipped order also called it "pending", which is Medusa's word for any open order. The model is now told only whether an order is canceled, and a second run passed with no such wording.
+
+## Stage 2 status
+
+**The exit check passed with the default model, `claude-haiku-5-5`** (`pnpm e2e:refunds`, 24 checks, 2026-12-23, twice). Three new customers ask for a refund in the real widget at the same time, and staff approve on the real page with a double click. Like stage 1, it shows that the path works, not how often the model is right.
+
+| Case | Requests sent | Refunds in Medusa | Second attempt |
+|---|---|---|---|
+| Nothing goes wrong | 1 | 1 | Blocked |
+| The request is lost before Medusa gets it | 2, same key | 1 | Blocked |
+| Medusa makes the refund, but its answer never arrives | 1 | 1 | Blocked |
+
+- [x] The amount follows P5 for an order with a 10% promotion: 10.80 USD for one of three mugs at 12.00 USD. *(2026-12-23.)*
+- [x] Each row of the policy's decision table, double approval, a restart during a refund, expiry, and the approval page are covered by `pnpm test`. For 11 safeguards, removing the safeguard made at least one test fail. *(2026-12-23.)*
+- [x] The approval page works in a browser: signing in and out, approving, rejecting, on a phone-sized screen, light and dark. *(2026-12-23, with made-up data.)*
+- [x] The stage 1 check still passes. *(2026-12-23.)*
+- [ ] Amounts with tax.
+- [ ] A refund that Medusa leaves `pending`, and the alert after 30 minutes, against the running store. *(Tested with a made-up store only.)*
+
+Seen in these runs, for stage 3 to measure: after a refund of one unit, the model sometimes offers to look at another unit of the same line. That request would be refused (P7).
 
 ## Risks
 

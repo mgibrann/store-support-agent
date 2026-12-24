@@ -2,22 +2,22 @@
 
 The service has its own PostgreSQL database, separate from Medusa's. Medusa stays the source of truth for orders and payments. This database stores what the agent did and why.
 
-This is the intended design. Column lists show what matters, not every column. The tables up to `outbox` exist ([schema](../src/schema.sql)); the rest come with stage 2.
+Column lists show what matters, not every column. The full schema is in the [migrations](../src/migrations/), which the service applies at startup, in order and only once.
 
 ## Tables
 
 | Table | Purpose | Key columns |
 |---|---|---|
 | `webhook_events` | Accepted messages, used to drop duplicates and to find what is not answered yet | `message_id` (unique), `delivery_id`, `conversation_id`, `customer_id`, `content`, `received_at`, `processed_at`, `run_id` |
-| `jobs` | Work to do after the webhook is answered: run the agent, later also execute a refund and send its result | `conversation_id`, `run_after`, `attempts`, `state`; `kind` is added in stage 2 |
+| `jobs` | Work to do after the webhook is answered: answer a conversation, or execute a refund | `kind`, `conversation_id`, `proposal_id`, `run_after`, `attempts`, `state` |
 | `conversations` | Link between a Chatwoot conversation and a customer | `id` (from Chatwoot), `customer_id` (empty if not verified), `session` |
 | `messages` | The model history, append only. A reopened conversation or a new identity starts a new one. | `conversation_id`, `session`, `content` (JSON, stored exactly as received) |
 | `runs` | One agent loop for one or more new customer messages | `conversation_id`, `session`, `model`, `code_version`, `stop_cause` |
 | `model_calls` | Each request to the model | `run_id`, `served_by`, `stop_reason`, token counts, duration. Cost is worked out from the token counts. |
 | `tool_calls` | Each tool use | `run_id`, `name`, `input`, `result`, `is_error`, duration |
-| `outbox` | Replies, notes, and handovers to be sent, saved before sending | `conversation_id`, `kind`, `content`, `done_at` |
+| `outbox` | Replies, notes, handovers, and refund results to be sent, saved before sending | `conversation_id`, `kind`, `content`, `done_at` |
 | `proposals` | Refunds waiting, decided, or done | See below |
-| `proposal_events` | Audit log, append only | `proposal_id`, `from_state`, `to_state`, `actor`, `detail`, `at` |
+| `proposal_events` | Audit log, append only. A trigger refuses changes and deletions. | `proposal_id`, `from_state`, `to_state`, `actor`, `detail`, `at` |
 | `staff` | People who may approve | `email`, `password_hash` |
 
 ## Proposals
@@ -26,13 +26,15 @@ This is the intended design. Column lists show what matters, not every column. T
 |---|---|
 | `id` | Also sent to Medusa as the refund's `idempotency_key` |
 | `run_id` | Leads back to the conversation and the tool call that created it |
-| `order_id`, `order_line_id`, `payment_id` | Medusa IDs |
+| `customer_id`, `order_id`, `order_line_id`, `payment_id` | Medusa IDs |
 | `quantity`, `amount`, `currency` | Amount is computed by code under rule P5 |
 | `reason`, `customer_claim` | Reason is `damaged` or `wrong_item`; the claim is the customer's own words |
 | `requested_at` | Used for the time limit, also when rechecking |
 | `state` | See the diagram |
 | `decided_by`, `decided_at`, `decision_note` | Set on approval or rejection |
+| `unanswered_at` | When a refund request last got no answer |
 | `medusa_refund_id` | Set once the refund is confirmed |
+| `staff_alerted_at` | Set when staff were told that the refund stays unconfirmed |
 
 ## States
 
@@ -43,11 +45,12 @@ stateDiagram-v2
     proposed --> rejected: staff reject
     proposed --> expired: 48 hours
     approved --> executing: executor starts
+    approved --> failed: recheck fails
     executing --> executed: refund confirmed
-    executing --> failed: Medusa refuses, or recheck fails
+    executing --> failed: Medusa refuses, and no refund found
     executing --> unknown: timeout or crash
     unknown --> executed: refund found
-    unknown --> failed: refused, and no refund found
+    unknown --> failed: refused or recheck fails, and no refund found
 ```
 
 | State | Final | Customer is told |
@@ -78,13 +81,13 @@ A timeout does not say whether the money moved. The executor first reads the ord
 |---|---|---|
 | Refund with status `succeeded` | The money moved | `executed` |
 | Refund with status `pending` | The first attempt has not finished | Stay `unknown`, read again later |
-| No refund with this key | It failed, or never arrived | Send the same request again with the same key |
+| No refund with this key | It failed, never arrived, or is still being handled | Recheck the policy, and send the same request again with the same key |
 
-A refusal of the retry is not proof of failure. Medusa checks the amount before it looks at the key, so repeating a full refund that already succeeded can be refused as "more than the captured amount". After a refusal the executor reads the order once more, and moves to `failed` only if the refund is still absent.
+A refusal of the retry is not proof of failure. Medusa checks the amount before it looks at the key, so repeating a full refund that already succeeded can be refused as "more than the captured amount". After a refusal the executor reads the order once more, and moves to `failed` only if the refund is still absent and the last request without an answer is more than 150 seconds old. Until then Medusa may still be working on that request (M11).
 
 A `pending` refund blocks its key for up to 15 minutes. After 30 minutes in `unknown`, staff are alerted. A job found in `executing` after a restart is treated as `unknown`.
 
-These rules come from the Medusa source (M1, M2, M6, and M7 in [Upstream facts](UPSTREAM.md)) and are tested in stage 0.
+These rules come from the Medusa source (M1, M2, M6, M7, and M11 in [Upstream facts](UPSTREAM.md)).
 
 ## Retention
 
