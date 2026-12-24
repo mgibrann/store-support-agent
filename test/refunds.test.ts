@@ -137,7 +137,7 @@ test('a refusal counts as failed only when the refund is not on the order', asyn
   refused.store.state.behaviour = ['refused']
   await refused.work()
   assert.deepEqual([await refused.states(), refused.chat.status], [['failed'], 'open'])
-  assert.match(refused.chat.sent[2]!, /No money has been refunded/)
+  assert.match(refused.chat.sent[2]!, /could not complete the refund/)
 })
 
 test('when the store is busy with the order, the refund is tried again and the customer is not told it failed', async (t) => {
@@ -256,6 +256,18 @@ test('while the helpdesk is down, a result is tried again without piling up jobs
   down.mock.restore()
   await retry()
   assert.equal(s.chat.sent.filter((content) => content.includes('has been made')).length, 1)
+})
+
+test('when staff refund a stuck request by hand, it is not paid again and the customer is not told that no money moved', async () => {
+  const s = await approved()
+  s.store.state.behaviour = ['lost_before']
+  await s.work()
+  s.later(30 * 60_000)
+  s.store.pay('made by staff', '34.00')
+  await s.work()
+  assert.deepEqual([await s.states(), s.store.state.requests.length], [['failed'], 1])
+  assert.match(s.chat.sent[2]!, /could not complete the refund .* automatically/)
+  assert.ok(!s.chat.sent[2]!.includes('No money'))
 })
 
 test('the result is sent after staff took over, but not to another customer', async () => {

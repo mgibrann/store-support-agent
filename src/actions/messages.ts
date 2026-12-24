@@ -15,8 +15,9 @@ export function resultMessage(p: Proposal, state: 'executed' | 'rejected' | 'exp
       return `Our team reviewed your refund request for ${describeItem(p)} and did not approve it. If you would like to talk to a person about it, just say so here.`
     case 'expired':
       return `Your refund request for ${describeItem(p)} has not been reviewed yet. A member of our team will take over.`
+    // Says nothing about the money: staff may have refunded it by hand in the meantime.
     case 'failed':
-      return `We could not complete the refund for ${describeItem(p)}. No money has been refunded. A member of our team will take over.`
+      return `We could not complete the refund for ${describeItem(p)} automatically. A member of our team will take over.`
   }
 }
 
