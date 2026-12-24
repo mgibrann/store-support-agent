@@ -1,4 +1,5 @@
 // Writes the root .env from the local Chatwoot and Medusa setup. Existing values are kept.
+import { randomBytes } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 
 const root = new URL('../../', import.meta.url)
@@ -38,6 +39,8 @@ const values: Record<string, string> = {
   MODEL_ID: 'claude-haiku-5-5',
   MODEL_EFFORT: '',
   SUMOPOD_API_KEY: '',
+  APPROVAL_URL: 'http://localhost:4600',
+  SESSION_SECRET: randomBytes(32).toString('hex'),
   ...Object.fromEntries(Object.entries(current).filter(([, value]) => value)),
 }
 

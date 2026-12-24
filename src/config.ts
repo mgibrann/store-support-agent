@@ -15,6 +15,10 @@ const schema = z.object({
   // Left out of the request when empty, so the model uses its own default.
   MODEL_EFFORT: z.preprocess((value) => value || undefined, z.enum(EFFORTS).optional()),
   PORT: z.coerce.number().int().default(4567),
+  // Where staff open the approval page, and the port it listens on.
+  APPROVAL_URL: z.url().default('http://localhost:4600'),
+  APPROVAL_PORT: z.coerce.number().int().default(4600),
+  SESSION_SECRET: z.string().min(32),
 })
 
 export type Config = z.infer<typeof schema>
