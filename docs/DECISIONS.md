@@ -1,6 +1,6 @@
 # Decisions
 
-Each entry says what was chosen, why, and what would change it. D1 to D8 are the original decisions. D9 to D14 were added after reading the Medusa and Chatwoot source, and are built. D15 adds the FAQ, D16 the later stages, D17 the model provider, D18 the licence, D19 the staff login, and D20 the web framework.
+Each entry says what was chosen, why, and what would change it. D1 to D8 are the original decisions. D9 to D14 were added after reading the Medusa and Chatwoot source, and are built. D15 adds the FAQ, D16 the later stages, D17 the model provider, D18 the licence, D19 the staff login, D20 the web framework, and D21 three details of the refund policy.
 
 ## D1. Add to an existing system instead of building a new app
 
@@ -121,11 +121,17 @@ Each entry says what was chosen, why, and what would change it. D1 to D8 are the
 **Changed by it:** a form without any sign of where it came from is refused, a webhook over 1 MB gets HTTP 413 instead of a closed connection, and staff who were signed in have to sign in once more.
 **Alternatives:** Node's own HTTP server, used until stage 2, and Fastify, which brings more than two small servers need.
 
+## D21. Shipping is not refunded, requests expire, and a rejection is final
+
+**What:** a refund leaves out shipping (P5), a request that staff have not decided within 48 hours expires and goes to a person (P10), and after a rejection the agent does not propose the same order line again (P9).
+**Why:** these were gaps in the [store policy](POLICY.md), filled in while building stage 2. The project owner confirmed them on 2026-12-24.
+**Revisit:** if the evaluation shows customers stuck because of one of them.
+
 ## Open
 
 | Question | Proposed answer | Needed by |
 |---|---|---|
 | Default model and budget | `claude-haiku-5-5`, under $10 for one full evaluation ([estimate](EVALUATION.md#size-and-cost-of-a-full-run)) | Stage 1 |
-| Policy details added in [Store policy](POLICY.md): shipping not refunded, 48-hour expiry, rejection is final, partial quantities | As written there. Built that way, and not confirmed by the project owner. | Stage 3 |
+| Refunds for only some units of an order line, a detail added in [Store policy](POLICY.md) (P7) | As written there. Built that way, and not confirmed by the project owner. | Stage 3 |
 | Hosting for the demo | None yet | Stage 5 |
 | Whether to support Indonesian in the chat | English only in version 1. It would need its own scenarios. | After stage 3 |
