@@ -178,6 +178,31 @@ test('when only the note keeps failing, the reply is not followed by an apology'
   assert.deepEqual([state.sent, state.status], [[`${GREETING}\n\nStaff will take over.`], 'open'])
 })
 
+test('a job that another worker is just claiming is left to it, and the next one is taken', async () => {
+  const { helpdesk, state } = fakeHelpdesk()
+  await incoming(1, 'hello')
+  await accept(db, { kind: 'message', messageId: 2, conversationId: 10, customerId: null, content: 'hi' }, 'delivery')
+  const other = await sql.connect()
+  try {
+    await other.query('begin')
+    await other.query("update jobs set state = 'running', attempts = attempts + 1 where conversation_id = 9")
+    const worked = runNextJob(deps(scripted(say('One.'), say('Two.')), helpdesk))
+    // A worker that waits for the claim, instead of passing it by, must not hang the test.
+    await Promise.race([worked, new Promise((resolve) => setTimeout(resolve, 2000).unref())])
+    await other.query('commit')
+    assert.equal(await worked, true)
+  } finally {
+    // Closed instead of reused, so that a failure above leaves no open transaction.
+    other.release(true)
+  }
+  const { rows } = await sql.query('select conversation_id, state, attempts from jobs order by conversation_id')
+  assert.deepEqual(rows, [
+    { conversation_id: 9, state: 'running', attempts: 1 },
+    { conversation_id: 10, state: 'done', attempts: 1 },
+  ])
+  assert.equal(state.sent.length, 1)
+})
+
 test('a second worker does not start on a conversation that is being answered', async () => {
   const { helpdesk, state } = fakeHelpdesk()
   const gate = Promise.withResolvers<void>()

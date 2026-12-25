@@ -330,6 +330,26 @@ test('a request, its message to staff, and its job are saved together or not at 
   assert.deepEqual([await s.states(), await s.history()], [['proposed'], ['proposed']])
 })
 
+test('when saving an approval fails at the last moment, no refund job is left behind', async () => {
+  const s = await shop(lampRefund(), say('Waiting.'))
+  await s.write('My lamp is broken')
+  const { id } = (await s.proposals())[0]
+  // Deferred, so it fails at the commit, after every statement of the approval has succeeded.
+  await sql.query(`create function refuse() returns trigger language plpgsql as $$ begin raise exception 'refused at commit'; end $$;
+    create constraint trigger refuse after update on proposals deferrable initially deferred for each row execute function refuse()`)
+  try {
+    await assert.rejects(approve(db, id, s.staff, NOW))
+  } finally {
+    await sql.query('drop function refuse cascade')
+  }
+  const { rows } = await sql.query("select id from jobs where kind = 'refund'")
+  assert.deepEqual([rows, await s.states(), await s.history()], [[], ['proposed'], ['proposed']])
+
+  await approve(db, id, s.staff, NOW)
+  await s.work()
+  assert.deepEqual([await s.states(), s.store.state.requests.length], [['executed'], 1])
+})
+
 test('the audit log cannot be changed', async () => {
   await approved()
   await assert.rejects(sql.query("update proposal_events set actor = 'nobody'"), /append only/)
