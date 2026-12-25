@@ -8,7 +8,7 @@ const MAX_FAILURES = 5
 const FAILURE_WINDOW_MS = 60_000
 
 export interface Staff {
-  id: string
+  id: number
   email: string
 }
 
@@ -36,21 +36,21 @@ export function staffAuth(db: Queryable, secret: string, now: () => Date) {
       const since = now().getTime() - FAILURE_WINDOW_MS
       const recent = (failures.get(key) ?? []).filter((at) => at > since)
       if (recent.length >= MAX_FAILURES) return 'too_many'
-      const { rows } = await db.query('select id, password_hash from staff where email = $1', [key])
-      if (!(await passwordMatches(password, rows[0]?.password_hash ?? (await nobody))) || !rows[0]) {
+      const staff = await db.orm.public.Staff.first({ email: key })
+      if (!(await passwordMatches(password, staff?.password_hash ?? (await nobody))) || !staff) {
         for (const [other, times] of failures) if (times.at(-1)! <= since) failures.delete(other)
         failures.set(key, [...recent, now().getTime()])
         return 'wrong'
       }
       failures.delete(key)
-      return { session: `${rows[0].id}.${now().getTime() + SESSION_MS}` }
+      return { session: `${staff.id}.${now().getTime() + SESSION_MS}` }
     },
 
     // The session comes from a signed cookie, whose signature has been checked by then.
     async staffOf(session: string): Promise<Staff | null> {
       const [id, expires] = session.split('.')
       if (!(Number(expires) >= now().getTime())) return null
-      return (await db.query('select id, email from staff where id = $1', [id])).rows[0] ?? null
+      return db.orm.public.Staff.select('id', 'email').first({ id: Number(id) })
     },
 
     csrfToken,
@@ -59,8 +59,10 @@ export function staffAuth(db: Queryable, secret: string, now: () => Date) {
 }
 
 export async function addStaff(db: Queryable, email: string, password: string): Promise<void> {
-  await db.query('insert into staff (email, password_hash) values ($1, $2) on conflict (email) do update set password_hash = excluded.password_hash', [
-    email.trim().toLowerCase(),
-    await hashPassword(password),
-  ])
+  const password_hash = await hashPassword(password)
+  await db.orm.public.Staff.upsert({
+    create: { email: email.trim().toLowerCase(), password_hash },
+    update: { password_hash },
+    conflictOn: ['email'],
+  })
 }

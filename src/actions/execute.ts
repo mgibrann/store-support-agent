@@ -1,4 +1,4 @@
-import { transaction, type Db } from '../db.ts'
+import type { Db } from '../db.ts'
 import type { Store } from '../medusa/client.ts'
 import { toDecimal } from '../money.ts'
 import { decideRefund, type ProposalState, type RefundOrder } from '../policy/refund.ts'
@@ -28,8 +28,8 @@ export async function executeRefund(deps: ExecutorDeps, id: string): Promise<num
 
   const giveUp = async (detail: string) => {
     if (proposal.unanswered_at && now().getTime() - proposal.unanswered_at.getTime() < IN_FLIGHT_MS) return LATER
-    await transaction(db, async (client) => {
-      if (await move(client, id, proposal.state, 'failed', 'service', detail)) await announce(client, proposal, 'failed', detail)
+    await db.transaction(async (tx) => {
+      if (await move(tx, id, proposal.state, 'failed', 'service', detail)) await announce(tx, proposal, 'failed', detail)
     })
     return null
   }
@@ -61,14 +61,14 @@ export async function executeRefund(deps: ExecutorDeps, id: string): Promise<num
 }
 
 async function advance(db: Db, proposal: Proposal, to: ProposalState, detail: string | null = null): Promise<boolean> {
-  const moved = await transaction(db, (client) => move(client, proposal.id, proposal.state, to, 'service', detail))
+  const moved = await db.transaction((tx) => move(tx, proposal.id, proposal.state, to, 'service', detail))
   if (moved) proposal.state = to
   return moved
 }
 
 async function unanswered({ db, now }: ExecutorDeps, proposal: Proposal, detail: string) {
   proposal.unanswered_at = now()
-  await db.query('update proposals set unanswered_at = $2 where id = $1', [proposal.id, proposal.unanswered_at])
+  await db.orm.public.Proposal.where({ id: proposal.id }).updateAndCount({ unanswered_at: proposal.unanswered_at })
   if (proposal.state !== 'unknown') await advance(db, proposal, 'unknown', detail)
 }
 
@@ -80,10 +80,10 @@ async function settle({ db }: ExecutorDeps, proposal: Proposal, order: RefundOrd
     if (proposal.state !== 'unknown') await advance(db, proposal, 'unknown', 'The store has not finished the refund')
     return { retry: LATER }
   }
-  await transaction(db, async (client) => {
-    if (!(await move(client, proposal.id, proposal.state, 'executed', 'service', `Refund ${refund.id}`))) return
-    await client.query('update proposals set medusa_refund_id = $2 where id = $1', [proposal.id, refund.id])
-    await announce(client, proposal, 'executed')
+  await db.transaction(async (tx) => {
+    if (!(await move(tx, proposal.id, proposal.state, 'executed', 'service', `Refund ${refund.id}`))) return
+    await tx.orm.public.Proposal.where({ id: proposal.id }).updateAndCount({ medusa_refund_id: refund.id })
+    await announce(tx, proposal, 'executed')
   })
   return { retry: null }
 }

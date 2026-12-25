@@ -60,7 +60,7 @@ async function refundOneMug(label: string, fault: Fault | null, promotion?: stri
   const request = `One of the three Ceramic Mugs in order ${placed.number} arrived broken. Please request a refund for that one mug.`
   let answer = await ask(chat, request)
   touched.push((await conversationOf(chat))!.id)
-  const proposals = async () => (await db.query('select * from proposals where order_id = $1', [placed.id])).rows
+  const proposals = async () => db.orm.public.Proposal.where({ order_id: placed.id }).all()
   // A model may first ask whether it has understood.
   if ((await proposals()).length === 0) answer = await ask(chat, `Yes, one broken mug from order ${placed.number}. Please request the refund.`)
   const [proposal] = await proposals()
@@ -76,7 +76,7 @@ async function refundOneMug(label: string, fault: Fault | null, promotion?: stri
   const clicks = await Promise.all([1, 2].map(() => page(`/proposals/${proposal.id}/approve`, cookie, { csrf })))
   report('approving twice counts once', clicks.map((click) => click.status).sort().join() === '303,409')
 
-  await waitFor(60, async () => (await proposals())[0].state === 'executed')
+  await waitFor(60, async () => (await proposals())[0]!.state === 'executed')
   const refunds = await refundsInStore(placed.id)
   const paid = refunds.map((refund) => `${refund.amount} ${refund.status}`).join(', ')
   report('the store has exactly one refund, with the key of the request', refunds.length === 1 && refunds[0]!.amount === Number(amount) && refunds[0]!.idempotency_key === proposal.id, paid)
@@ -84,8 +84,8 @@ async function refundOneMug(label: string, fault: Fault | null, promotion?: stri
   const expected = fault === 'lost' ? 2 : 1
   report(`the refund was sent ${expected === 1 ? 'once' : 'twice, with the same key'}`, sent.length === expected && new Set(sent.map((refund) => refund.key)).size === 1, sent.map((refund) => refund.fault ?? 'delivered').join(', '))
   const told = await waitFor(20, async () => {
-    const { rows } = await db.query("select content from outbox where conversation_id = $1 and kind = 'result' and done_at is not null", [proposal.conversation_id])
-    return rows[0]?.content as string | undefined
+    const message = await db.orm.public.Outbox.where({ conversation_id: proposal.conversation_id, kind: 'result' }).where((sent) => sent.done_at.isNotNull()).first()
+    return message?.content
   })
   report('the customer is told', told?.includes(`Your refund of ${amount} USD`) ?? false, told ?? 'nothing')
 
@@ -104,7 +104,7 @@ try {
   for (const result of results) if (result.status === 'rejected') check('ran to the end', false, String(result.reason))
 } finally {
   for (const conversationId of touched) await resolve(conversationId)
-  await db.end()
+  await db.close()
   await stop()
   proxy.close()
 }
