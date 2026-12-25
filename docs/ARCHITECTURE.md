@@ -201,11 +201,12 @@ Chosen at the start of stage 1:
 
 - TypeScript is run directly by Node, with no build step. `tsc` only checks types.
 - Node's own test runner, so no test framework.
-- `pg` with plain SQL, and `zod` for tool input, webhook payloads, and settings.
+- `zod` for tool input, webhook payloads, and settings.
 
 Added after stage 2:
 
 - [Hono](https://hono.dev) `5` with `@hono/node-server` for the webhook and the approval page (D20). The demo shop still uses Node's own HTTP server.
+- [Prisma ORM](https://www.prisma.io/docs/orm) `8` for the service's own database (D22). Claiming a job, the locks, and two statements that do several things at once are still SQL, sent through Prisma.
 
 ## Configuration
 
@@ -224,6 +225,17 @@ Added after stage 2:
 
 The service and the shop page check the ones they need at startup and stop if one is missing. `pnpm setup-env` writes them to a local `.env` file that is not committed.
 
+## Changing the database
+
+The tables are described in [`contract.prisma`](../src/prisma/contract.prisma). The service applies the migrations in [`migrations/`](../migrations/) when it starts.
+
+1. Change `src/prisma/contract.prisma`, and run `pnpm contract`.
+2. Run `pnpm db:plan --name <what-changes>`, and read the SQL that it prints.
+3. Run `pnpm prisma migration ref set db <name of the new folder in migrations/app>`, so that the next plan starts from there.
+4. Commit all generated files.
+
+Prisma does not know triggers. The one that makes `proposal_events` append only was added by hand to the first migration. The Prisma command line sends usage data to Prisma unless `DO_NOT_TRACK=1` is set.
+
 ## Testing
 
 | Level | Covers | Calls a model |
@@ -233,6 +245,8 @@ The service and the shop page check the ones they need at startup and stop if on
 | End to end | A visitor using the real widget, Chatwoot, and Medusa; for refunds also staff approving, and lost requests | Uses the model when a key is set, otherwise a stand-in |
 | Contract | Each fact in [Upstream facts](UPSTREAM.md) that safety depends on, against the running applications | No |
 | Evaluation | Behaviour of the whole agent, see the [evaluation plan](EVALUATION.md) | Yes |
+
+The integration tests use the PostgreSQL of the local Medusa. `TEST_DATABASE_URL` points them at another server. They read the database without Prisma, so that Prisma does not check its own work.
 
 Timeouts are produced by a small [proxy](../scripts/stage2/fault-proxy.ts) in front of Medusa that can lose a request before it is delivered, or the answer afterwards.
 
@@ -245,7 +259,8 @@ src/
   policy/  actions/      refund rules, proposals, executor, fixed messages
   approval/              pages for staff
   jobs/                  worker and timer
-  migrations/            database schema, applied at startup
+  prisma/                database schema, and what Prisma generates from it
+migrations/  changes to the database, applied at startup
 shop/        demo shop page with the chat widget
 scripts/     setup, seed data, and checks against the running applications
 test/        unit and integration tests

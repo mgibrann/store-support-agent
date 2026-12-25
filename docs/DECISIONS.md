@@ -1,6 +1,6 @@
 # Decisions
 
-Each entry says what was chosen, why, and what would change it. D1 to D8 are the original decisions. D9 to D14 were added after reading the Medusa and Chatwoot source, and are built. D15 adds the FAQ, D16 the later stages, D17 the model provider, D18 the licence, D19 the staff login, D20 the web framework, and D21 three details of the refund policy.
+Each entry says what was chosen, why, and what would change it. D1 to D8 are the original decisions. D9 to D14 were added after reading the Medusa and Chatwoot source, and are built. D15 adds the FAQ, D16 the later stages, D17 the model provider, D18 the licence, D19 the staff login, D20 the web framework, D21 three details of the refund policy, and D22 the ORM.
 
 ## D1. Add to an existing system instead of building a new app
 
@@ -126,6 +126,14 @@ Each entry says what was chosen, why, and what would change it. D1 to D8 are the
 **What:** a refund leaves out shipping (P5), a request that staff have not decided within 48 hours expires and goes to a person (P10), and after a rejection the agent does not propose the same order line again (P9).
 **Why:** these were gaps in the [store policy](POLICY.md), filled in while building stage 2. The project owner confirmed them on 2026-12-24.
 **Revisit:** if the evaluation shows customers stuck because of one of them.
+
+## D22. Prisma 8 for the database
+
+**Why:** queries and their results are checked against the tables by TypeScript, and migrations are planned from a description of the tables. With plain SQL, a wrong column name showed only when the query ran.
+**How:** fields have the names of their columns, so one name is used in code, SQL, and the database. A database from before Prisma is taken over at the next start, with its data.
+**Kept:** SQL for what Prisma cannot express in one statement, such as claiming a job. A change of a proposal's state is still one `UPDATE` with the expected state in its condition, because that is what stops a double refund.
+**Cost:** Prisma 8 was released on 2026-12-22, two days before this choice, and works differently from version 7. The lockfile grew from 43 packages to 398, most of them only for its command line.
+**Alternatives:** `pg` with plain SQL, used until then, and Prisma 7, which is better known but already the previous version.
 
 ## Open
 

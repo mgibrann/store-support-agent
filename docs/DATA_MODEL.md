@@ -2,7 +2,7 @@
 
 The service has its own PostgreSQL database, separate from Medusa's. Medusa stays the source of truth for orders and payments. This database stores what the agent did and why.
 
-Column lists show what matters, not every column. The full schema is in the [migrations](../src/migrations/), which the service applies at startup, in order and only once.
+Column lists show what matters, not every column. The full schema is in [`contract.prisma`](../src/prisma/contract.prisma). [Changing the database](ARCHITECTURE.md#changing-the-database) says how it reaches the database.
 
 ## Tables
 
