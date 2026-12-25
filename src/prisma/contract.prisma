@@ -1,0 +1,179 @@
+// use prisma-8
+// The tables of this service. Fields have the names of their columns, so that a name is the same in
+// code, in raw SQL, and in the database. After a change: pnpm contract, then pnpm db:plan --name <what>.
+model Conversation {
+  id          Int     @id(map: "conversations_pkey")
+  customer_id String?
+  session     Int     @default(1)
+
+  @@map("conversations")
+}
+
+model Run {
+  id              BigInt(as: number)     @id(map: "runs_pkey") @default(autoincrement())
+  conversation_id Int
+  session         Int
+  model           String
+  code_version    String
+  stop_cause      String?
+  created_at      DateTime(precision: 6) @default(now())
+  modelCalls      ModelCall[]
+  proposals       Proposal[]
+  toolCalls       ToolCall[]
+  webhookEvents   WebhookEvent[]
+
+  @@map("runs")
+}
+
+model Staff {
+  id            BigInt(as: number)     @id(map: "staff_pkey") @default(autoincrement())
+  email         String                 @unique(map: "staff_email_key")
+  password_hash String
+  created_at    DateTime(precision: 6) @default(now())
+  proposals     Proposal[]
+
+  @@map("staff")
+}
+
+model Proposal {
+  // Also the refund's idempotency key in Medusa.
+  id               Uuid                    @id(map: "proposals_pkey")
+  run_id           BigInt(as: number)
+  conversation_id  Int
+  customer_id      String
+  order_id         String
+  order_number     Int
+  order_line_id    String
+  line             Int
+  item_title       String
+  payment_id       String
+  quantity         Int
+  amount           Decimal(as: string)
+  currency         String
+  reason           String
+  customer_claim   String
+  requested_at     DateTime(precision: 6)
+  state            String                  @default("proposed")
+  decided_by       BigInt(as: number)?
+  decided_at       DateTime(precision: 6)?
+  decision_note    String?
+  // The last time a refund request got no answer. It may still go through.
+  unanswered_at    DateTime(precision: 6)?
+  medusa_refund_id String?
+  staff_alerted_at DateTime(precision: 6)?
+  jobs             Job[]
+  proposalEvents   ProposalEvent[]
+  staff            Staff?                  @relation(fields: [decided_by], references: [id], map: "proposals_decided_by_fkey", index: false)
+  run              Run                     @relation(fields: [run_id], references: [id], map: "proposals_run_id_fkey", index: false)
+
+  // One refund per order line, also after a rejection (P7, P9).
+  @@index([order_line_id], map: "proposals_one_per_line", where: sql`(state <> ALL (ARRAY['failed'::text, 'expired'::text]))`, unique: true)
+  @@index([order_id], map: "proposals_order")
+  @@index([state, requested_at], map: "proposals_state")
+  @@check(expression: sql`(amount > (0)::numeric)`, map: "proposals_amount_check")
+  @@check(expression: sql`(quantity > 0)`, map: "proposals_quantity_check")
+  @@check(expression: sql`(reason = ANY (ARRAY['damaged'::text, 'wrong_item'::text]))`, map: "proposals_reason_check")
+  @@check(expression: sql`(state = ANY (ARRAY['proposed'::text, 'approved'::text, 'executing'::text, 'unknown'::text, 'executed'::text, 'rejected'::text, 'expired'::text, 'failed'::text]))`, map: "proposals_state_check")
+  @@map("proposals")
+}
+
+model Job {
+  id              BigInt(as: number)     @id(map: "jobs_pkey") @default(autoincrement())
+  conversation_id Int
+  run_after       DateTime(precision: 6) @default(now())
+  attempts        Int                    @default(0)
+  state           String                 @default("queued")
+  kind            String                 @default("answer")
+  proposal_id     Uuid?
+  proposal        Proposal?              @relation(fields: [proposal_id], references: [id], map: "jobs_proposal_id_fkey", index: false)
+
+  @@index([run_after], map: "jobs_queued", where: sql`(state = 'queued'::text)`)
+  @@check(expression: sql`(kind = ANY (ARRAY['answer'::text, 'refund'::text]))`, map: "jobs_kind_check")
+  @@check(expression: sql`((kind = 'refund'::text) = (proposal_id IS NOT NULL))`, map: "jobs_refund_has_proposal")
+  @@check(expression: sql`(state = ANY (ARRAY['queued'::text, 'running'::text, 'done'::text, 'failed'::text]))`, map: "jobs_state_check")
+  @@map("jobs")
+}
+
+model Message {
+  id              BigInt(as: number) @id(map: "messages_pkey") @default(autoincrement())
+  conversation_id Int
+  session         Int
+  // Json is json, not jsonb: the provider must get each message back exactly as it was received.
+  content         Json
+
+  @@index([conversation_id, session, id], map: "messages_history")
+  @@map("messages")
+}
+
+model ModelCall {
+  id            BigInt(as: number) @id(map: "model_calls_pkey") @default(autoincrement())
+  run_id        BigInt(as: number)
+  served_by     String?
+  stop_reason   String
+  input_tokens  Int?
+  cached_tokens Int?
+  output_tokens Int?
+  duration_ms   Int
+  run           Run                @relation(fields: [run_id], references: [id], map: "model_calls_run_id_fkey", index: false)
+
+  @@map("model_calls")
+}
+
+// What is to be sent, saved before it is sent: a retry sends what is left without running the agent
+// again. result: a refund's outcome, sent also when staff hold the conversation. reopen: puts the
+// conversation in front of staff, also when it was resolved.
+model Outbox {
+  id              BigInt(as: number)      @id(map: "outbox_pkey") @default(autoincrement())
+  conversation_id Int
+  kind            String
+  content         String
+  done_at         DateTime(precision: 6)?
+  created_at      DateTime(precision: 6)  @default(now())
+
+  @@index([conversation_id, id], map: "outbox_waiting", where: sql`(done_at IS NULL)`)
+  @@check(expression: sql`(kind = ANY (ARRAY['reply'::text, 'note'::text, 'open'::text, 'result'::text, 'reopen'::text]))`, map: "outbox_kind_check")
+  @@map("outbox")
+}
+
+// Append only: a trigger refuses changes. Prisma does not know triggers, so it is only in the migration.
+model ProposalEvent {
+  id          BigInt(as: number)     @id(map: "proposal_events_pkey") @default(autoincrement())
+  proposal_id Uuid
+  from_state  String?
+  to_state    String
+  actor       String
+  detail      String?
+  at          DateTime(precision: 6) @default(now())
+  proposal    Proposal               @relation(fields: [proposal_id], references: [id], map: "proposal_events_proposal_id_fkey", index: "proposal_events_proposal")
+
+  @@index([proposal_id, id], map: "proposal_events_proposal")
+  @@map("proposal_events")
+}
+
+model ToolCall {
+  id          BigInt(as: number) @id(map: "tool_calls_pkey") @default(autoincrement())
+  run_id      BigInt(as: number)
+  name        String
+  input       String
+  result      String
+  is_error    Boolean
+  duration_ms Int
+  run         Run                @relation(fields: [run_id], references: [id], map: "tool_calls_run_id_fkey", index: false)
+
+  @@map("tool_calls")
+}
+
+model WebhookEvent {
+  message_id      BigInt(as: number)      @id(map: "webhook_events_pkey")
+  delivery_id     String?
+  conversation_id Int
+  customer_id     String?
+  content         String
+  received_at     DateTime(precision: 6)  @default(now())
+  processed_at    DateTime(precision: 6)?
+  run_id          BigInt(as: number)?
+  run             Run?                    @relation(fields: [run_id], references: [id], map: "webhook_events_run_id_fkey", index: false)
+
+  @@index([conversation_id, message_id], map: "webhook_events_waiting", where: sql`(processed_at IS NULL)`)
+  @@map("webhook_events")
+}

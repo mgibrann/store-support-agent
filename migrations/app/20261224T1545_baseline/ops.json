@@ -1,0 +1,1392 @@
+[
+  {
+    "id": "schema.public",
+    "label": "Create schema \"public\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres"
+    },
+    "precheck": [],
+    "execute": [
+      {
+        "description": "Create schema \"public\"",
+        "sql": "CREATE SCHEMA IF NOT EXISTS \"public\"",
+        "params": []
+      }
+    ],
+    "postcheck": []
+  },
+  {
+    "id": "table.conversations",
+    "label": "Create table \"conversations\"",
+    "summary": "Creates table \"conversations\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "table",
+        "name": "conversations"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure table \"conversations\" does not exist",
+        "sql": "SELECT (to_regclass($1)) IS NULL AS \"result\"",
+        "params": [
+          "\"public\".\"conversations\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "table \"conversations\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "create table \"conversations\"",
+        "sql": "CREATE TABLE \"public\".\"conversations\" (\n  \"customer_id\" text,\n  \"id\" int4 NOT NULL,\n  \"session\" int4 DEFAULT 1 NOT NULL,\n  CONSTRAINT \"conversations_pkey\" PRIMARY KEY (\"id\")\n)",
+        "params": []
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify table \"conversations\" exists",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_class\" AS \"c\" WHERE (\"c\".\"oid\" = to_regclass($1) AND (\"c\".\"relkind\" = $2 OR \"c\".\"relkind\" = $3))) AS \"result\"",
+        "params": [
+          "\"public\".\"conversations\"",
+          "r",
+          "p"
+        ],
+        "expectation": {
+          "expects": "present",
+          "object": "table \"conversations\""
+        }
+      }
+    ]
+  },
+  {
+    "id": "table.jobs",
+    "label": "Create table \"jobs\"",
+    "summary": "Creates table \"jobs\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "table",
+        "name": "jobs"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure table \"jobs\" does not exist",
+        "sql": "SELECT (to_regclass($1)) IS NULL AS \"result\"",
+        "params": [
+          "\"public\".\"jobs\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "table \"jobs\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "create table \"jobs\"",
+        "sql": "CREATE TABLE \"public\".\"jobs\" (\n  \"attempts\" int4 DEFAULT 0 NOT NULL,\n  \"conversation_id\" int4 NOT NULL,\n  \"id\" BIGSERIAL NOT NULL,\n  \"kind\" text DEFAULT 'answer' NOT NULL,\n  \"proposal_id\" uuid,\n  \"run_after\" timestamptz(6) DEFAULT (now()) NOT NULL,\n  \"state\" text DEFAULT 'queued' NOT NULL,\n  CONSTRAINT \"jobs_pkey\" PRIMARY KEY (\"id\"),\n  CONSTRAINT \"jobs_kind_check\" CHECK ((kind = ANY (ARRAY['answer'::text, 'refund'::text]))),\n  CONSTRAINT \"jobs_refund_has_proposal\" CHECK (((kind = 'refund'::text) = (proposal_id IS NOT NULL))),\n  CONSTRAINT \"jobs_state_check\" CHECK ((state = ANY (ARRAY['queued'::text, 'running'::text, 'done'::text, 'failed'::text])))\n)",
+        "params": []
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify table \"jobs\" exists",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_class\" AS \"c\" WHERE (\"c\".\"oid\" = to_regclass($1) AND (\"c\".\"relkind\" = $2 OR \"c\".\"relkind\" = $3))) AS \"result\"",
+        "params": [
+          "\"public\".\"jobs\"",
+          "r",
+          "p"
+        ],
+        "expectation": {
+          "expects": "present",
+          "object": "table \"jobs\""
+        }
+      }
+    ]
+  },
+  {
+    "id": "table.messages",
+    "label": "Create table \"messages\"",
+    "summary": "Creates table \"messages\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "table",
+        "name": "messages"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure table \"messages\" does not exist",
+        "sql": "SELECT (to_regclass($1)) IS NULL AS \"result\"",
+        "params": [
+          "\"public\".\"messages\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "table \"messages\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "create table \"messages\"",
+        "sql": "CREATE TABLE \"public\".\"messages\" (\n  \"content\" json NOT NULL,\n  \"conversation_id\" int4 NOT NULL,\n  \"id\" BIGSERIAL NOT NULL,\n  \"session\" int4 NOT NULL,\n  CONSTRAINT \"messages_pkey\" PRIMARY KEY (\"id\")\n)",
+        "params": []
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify table \"messages\" exists",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_class\" AS \"c\" WHERE (\"c\".\"oid\" = to_regclass($1) AND (\"c\".\"relkind\" = $2 OR \"c\".\"relkind\" = $3))) AS \"result\"",
+        "params": [
+          "\"public\".\"messages\"",
+          "r",
+          "p"
+        ],
+        "expectation": {
+          "expects": "present",
+          "object": "table \"messages\""
+        }
+      }
+    ]
+  },
+  {
+    "id": "table.model_calls",
+    "label": "Create table \"model_calls\"",
+    "summary": "Creates table \"model_calls\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "table",
+        "name": "model_calls"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure table \"model_calls\" does not exist",
+        "sql": "SELECT (to_regclass($1)) IS NULL AS \"result\"",
+        "params": [
+          "\"public\".\"model_calls\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "table \"model_calls\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "create table \"model_calls\"",
+        "sql": "CREATE TABLE \"public\".\"model_calls\" (\n  \"cached_tokens\" int4,\n  \"duration_ms\" int4 NOT NULL,\n  \"id\" BIGSERIAL NOT NULL,\n  \"input_tokens\" int4,\n  \"output_tokens\" int4,\n  \"run_id\" int8 NOT NULL,\n  \"served_by\" text,\n  \"stop_reason\" text NOT NULL,\n  CONSTRAINT \"model_calls_pkey\" PRIMARY KEY (\"id\")\n)",
+        "params": []
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify table \"model_calls\" exists",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_class\" AS \"c\" WHERE (\"c\".\"oid\" = to_regclass($1) AND (\"c\".\"relkind\" = $2 OR \"c\".\"relkind\" = $3))) AS \"result\"",
+        "params": [
+          "\"public\".\"model_calls\"",
+          "r",
+          "p"
+        ],
+        "expectation": {
+          "expects": "present",
+          "object": "table \"model_calls\""
+        }
+      }
+    ]
+  },
+  {
+    "id": "table.outbox",
+    "label": "Create table \"outbox\"",
+    "summary": "Creates table \"outbox\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "table",
+        "name": "outbox"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure table \"outbox\" does not exist",
+        "sql": "SELECT (to_regclass($1)) IS NULL AS \"result\"",
+        "params": [
+          "\"public\".\"outbox\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "table \"outbox\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "create table \"outbox\"",
+        "sql": "CREATE TABLE \"public\".\"outbox\" (\n  \"content\" text NOT NULL,\n  \"conversation_id\" int4 NOT NULL,\n  \"created_at\" timestamptz(6) DEFAULT (now()) NOT NULL,\n  \"done_at\" timestamptz(6),\n  \"id\" BIGSERIAL NOT NULL,\n  \"kind\" text NOT NULL,\n  CONSTRAINT \"outbox_pkey\" PRIMARY KEY (\"id\"),\n  CONSTRAINT \"outbox_kind_check\" CHECK ((kind = ANY (ARRAY['reply'::text, 'note'::text, 'open'::text, 'result'::text, 'reopen'::text])))\n)",
+        "params": []
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify table \"outbox\" exists",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_class\" AS \"c\" WHERE (\"c\".\"oid\" = to_regclass($1) AND (\"c\".\"relkind\" = $2 OR \"c\".\"relkind\" = $3))) AS \"result\"",
+        "params": [
+          "\"public\".\"outbox\"",
+          "r",
+          "p"
+        ],
+        "expectation": {
+          "expects": "present",
+          "object": "table \"outbox\""
+        }
+      }
+    ]
+  },
+  {
+    "id": "table.proposal_events",
+    "label": "Create table \"proposal_events\"",
+    "summary": "Creates table \"proposal_events\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "table",
+        "name": "proposal_events"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure table \"proposal_events\" does not exist",
+        "sql": "SELECT (to_regclass($1)) IS NULL AS \"result\"",
+        "params": [
+          "\"public\".\"proposal_events\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "table \"proposal_events\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "create table \"proposal_events\"",
+        "sql": "CREATE TABLE \"public\".\"proposal_events\" (\n  \"actor\" text NOT NULL,\n  \"at\" timestamptz(6) DEFAULT (now()) NOT NULL,\n  \"detail\" text,\n  \"from_state\" text,\n  \"id\" BIGSERIAL NOT NULL,\n  \"proposal_id\" uuid NOT NULL,\n  \"to_state\" text NOT NULL,\n  CONSTRAINT \"proposal_events_pkey\" PRIMARY KEY (\"id\")\n)",
+        "params": []
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify table \"proposal_events\" exists",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_class\" AS \"c\" WHERE (\"c\".\"oid\" = to_regclass($1) AND (\"c\".\"relkind\" = $2 OR \"c\".\"relkind\" = $3))) AS \"result\"",
+        "params": [
+          "\"public\".\"proposal_events\"",
+          "r",
+          "p"
+        ],
+        "expectation": {
+          "expects": "present",
+          "object": "table \"proposal_events\""
+        }
+      }
+    ]
+  },
+  {
+    "id": "table.proposals",
+    "label": "Create table \"proposals\"",
+    "summary": "Creates table \"proposals\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "table",
+        "name": "proposals"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure table \"proposals\" does not exist",
+        "sql": "SELECT (to_regclass($1)) IS NULL AS \"result\"",
+        "params": [
+          "\"public\".\"proposals\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "table \"proposals\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "create table \"proposals\"",
+        "sql": "CREATE TABLE \"public\".\"proposals\" (\n  \"amount\" numeric NOT NULL,\n  \"conversation_id\" int4 NOT NULL,\n  \"currency\" text NOT NULL,\n  \"customer_claim\" text NOT NULL,\n  \"customer_id\" text NOT NULL,\n  \"decided_at\" timestamptz(6),\n  \"decided_by\" int8,\n  \"decision_note\" text,\n  \"id\" uuid NOT NULL,\n  \"item_title\" text NOT NULL,\n  \"line\" int4 NOT NULL,\n  \"medusa_refund_id\" text,\n  \"order_id\" text NOT NULL,\n  \"order_line_id\" text NOT NULL,\n  \"order_number\" int4 NOT NULL,\n  \"payment_id\" text NOT NULL,\n  \"quantity\" int4 NOT NULL,\n  \"reason\" text NOT NULL,\n  \"requested_at\" timestamptz(6) NOT NULL,\n  \"run_id\" int8 NOT NULL,\n  \"staff_alerted_at\" timestamptz(6),\n  \"state\" text DEFAULT 'proposed' NOT NULL,\n  \"unanswered_at\" timestamptz(6),\n  CONSTRAINT \"proposals_pkey\" PRIMARY KEY (\"id\"),\n  CONSTRAINT \"proposals_amount_check\" CHECK ((amount > (0)::numeric)),\n  CONSTRAINT \"proposals_quantity_check\" CHECK ((quantity > 0)),\n  CONSTRAINT \"proposals_reason_check\" CHECK ((reason = ANY (ARRAY['damaged'::text, 'wrong_item'::text]))),\n  CONSTRAINT \"proposals_state_check\" CHECK ((state = ANY (ARRAY['proposed'::text, 'approved'::text, 'executing'::text, 'unknown'::text, 'executed'::text, 'rejected'::text, 'expired'::text, 'failed'::text])))\n)",
+        "params": []
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify table \"proposals\" exists",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_class\" AS \"c\" WHERE (\"c\".\"oid\" = to_regclass($1) AND (\"c\".\"relkind\" = $2 OR \"c\".\"relkind\" = $3))) AS \"result\"",
+        "params": [
+          "\"public\".\"proposals\"",
+          "r",
+          "p"
+        ],
+        "expectation": {
+          "expects": "present",
+          "object": "table \"proposals\""
+        }
+      }
+    ]
+  },
+  {
+    "id": "table.runs",
+    "label": "Create table \"runs\"",
+    "summary": "Creates table \"runs\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "table",
+        "name": "runs"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure table \"runs\" does not exist",
+        "sql": "SELECT (to_regclass($1)) IS NULL AS \"result\"",
+        "params": [
+          "\"public\".\"runs\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "table \"runs\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "create table \"runs\"",
+        "sql": "CREATE TABLE \"public\".\"runs\" (\n  \"code_version\" text NOT NULL,\n  \"conversation_id\" int4 NOT NULL,\n  \"created_at\" timestamptz(6) DEFAULT (now()) NOT NULL,\n  \"id\" BIGSERIAL NOT NULL,\n  \"model\" text NOT NULL,\n  \"session\" int4 NOT NULL,\n  \"stop_cause\" text,\n  CONSTRAINT \"runs_pkey\" PRIMARY KEY (\"id\")\n)",
+        "params": []
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify table \"runs\" exists",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_class\" AS \"c\" WHERE (\"c\".\"oid\" = to_regclass($1) AND (\"c\".\"relkind\" = $2 OR \"c\".\"relkind\" = $3))) AS \"result\"",
+        "params": [
+          "\"public\".\"runs\"",
+          "r",
+          "p"
+        ],
+        "expectation": {
+          "expects": "present",
+          "object": "table \"runs\""
+        }
+      }
+    ]
+  },
+  {
+    "id": "table.staff",
+    "label": "Create table \"staff\"",
+    "summary": "Creates table \"staff\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "table",
+        "name": "staff"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure table \"staff\" does not exist",
+        "sql": "SELECT (to_regclass($1)) IS NULL AS \"result\"",
+        "params": [
+          "\"public\".\"staff\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "table \"staff\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "create table \"staff\"",
+        "sql": "CREATE TABLE \"public\".\"staff\" (\n  \"created_at\" timestamptz(6) DEFAULT (now()) NOT NULL,\n  \"email\" text NOT NULL,\n  \"id\" BIGSERIAL NOT NULL,\n  \"password_hash\" text NOT NULL,\n  CONSTRAINT \"staff_pkey\" PRIMARY KEY (\"id\")\n)",
+        "params": []
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify table \"staff\" exists",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_class\" AS \"c\" WHERE (\"c\".\"oid\" = to_regclass($1) AND (\"c\".\"relkind\" = $2 OR \"c\".\"relkind\" = $3))) AS \"result\"",
+        "params": [
+          "\"public\".\"staff\"",
+          "r",
+          "p"
+        ],
+        "expectation": {
+          "expects": "present",
+          "object": "table \"staff\""
+        }
+      }
+    ]
+  },
+  {
+    "id": "table.tool_calls",
+    "label": "Create table \"tool_calls\"",
+    "summary": "Creates table \"tool_calls\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "table",
+        "name": "tool_calls"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure table \"tool_calls\" does not exist",
+        "sql": "SELECT (to_regclass($1)) IS NULL AS \"result\"",
+        "params": [
+          "\"public\".\"tool_calls\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "table \"tool_calls\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "create table \"tool_calls\"",
+        "sql": "CREATE TABLE \"public\".\"tool_calls\" (\n  \"duration_ms\" int4 NOT NULL,\n  \"id\" BIGSERIAL NOT NULL,\n  \"input\" text NOT NULL,\n  \"is_error\" bool NOT NULL,\n  \"name\" text NOT NULL,\n  \"result\" text NOT NULL,\n  \"run_id\" int8 NOT NULL,\n  CONSTRAINT \"tool_calls_pkey\" PRIMARY KEY (\"id\")\n)",
+        "params": []
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify table \"tool_calls\" exists",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_class\" AS \"c\" WHERE (\"c\".\"oid\" = to_regclass($1) AND (\"c\".\"relkind\" = $2 OR \"c\".\"relkind\" = $3))) AS \"result\"",
+        "params": [
+          "\"public\".\"tool_calls\"",
+          "r",
+          "p"
+        ],
+        "expectation": {
+          "expects": "present",
+          "object": "table \"tool_calls\""
+        }
+      }
+    ]
+  },
+  {
+    "id": "table.webhook_events",
+    "label": "Create table \"webhook_events\"",
+    "summary": "Creates table \"webhook_events\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "table",
+        "name": "webhook_events"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure table \"webhook_events\" does not exist",
+        "sql": "SELECT (to_regclass($1)) IS NULL AS \"result\"",
+        "params": [
+          "\"public\".\"webhook_events\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "table \"webhook_events\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "create table \"webhook_events\"",
+        "sql": "CREATE TABLE \"public\".\"webhook_events\" (\n  \"content\" text NOT NULL,\n  \"conversation_id\" int4 NOT NULL,\n  \"customer_id\" text,\n  \"delivery_id\" text,\n  \"message_id\" int8 NOT NULL,\n  \"processed_at\" timestamptz(6),\n  \"received_at\" timestamptz(6) DEFAULT (now()) NOT NULL,\n  \"run_id\" int8,\n  CONSTRAINT \"webhook_events_pkey\" PRIMARY KEY (\"message_id\")\n)",
+        "params": []
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify table \"webhook_events\" exists",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_class\" AS \"c\" WHERE (\"c\".\"oid\" = to_regclass($1) AND (\"c\".\"relkind\" = $2 OR \"c\".\"relkind\" = $3))) AS \"result\"",
+        "params": [
+          "\"public\".\"webhook_events\"",
+          "r",
+          "p"
+        ],
+        "expectation": {
+          "expects": "present",
+          "object": "table \"webhook_events\""
+        }
+      }
+    ]
+  },
+  {
+    "id": "unique.staff.staff_email_key",
+    "label": "Add unique constraint on \"staff\" (email)",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "unique",
+        "name": "staff_email_key",
+        "table": "staff"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure constraint \"staff_email_key\" does not exist",
+        "sql": "SELECT NOT EXISTS (SELECT 1 AS \"one\" FROM \"pg_constraint\" AS \"c\" INNER JOIN \"pg_namespace\" AS \"n\" ON \"n\".\"oid\" = \"c\".\"connamespace\" WHERE (\"c\".\"conname\" = $1 AND \"n\".\"nspname\" = $2 AND \"c\".\"conrelid\" = to_regclass($3))) AS \"result\"",
+        "params": [
+          "staff_email_key",
+          "public",
+          "\"public\".\"staff\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "constraint \"staff_email_key\" on \"staff\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "add unique constraint \"staff_email_key\"",
+        "sql": "ALTER TABLE \"public\".\"staff\" ADD CONSTRAINT \"staff_email_key\" UNIQUE (\"email\")"
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify unique constraint \"staff_email_key\" exists on (email)",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_constraint\" AS \"c\" INNER JOIN \"pg_namespace\" AS \"n\" ON \"n\".\"oid\" = \"c\".\"connamespace\" WHERE (\"c\".\"conname\" = $1 AND \"n\".\"nspname\" = $2 AND \"c\".\"conrelid\" = to_regclass($3) AND \"c\".\"contype\" = $4 AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"c\".\"conkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"c\".\"conrelid\" AND key_attribute.attnum = key_column.attnum) = ($5)::jsonb)) AS \"result\"",
+        "params": [
+          "staff_email_key",
+          "public",
+          "\"public\".\"staff\"",
+          "u",
+          "[\"email\"]"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "index.jobs.jobs_queued",
+    "label": "Create index \"jobs_queued\" on \"jobs\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "index",
+        "name": "jobs_queued",
+        "table": "jobs"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure index \"jobs_queued\" does not exist",
+        "sql": "SELECT (to_regclass($1)) IS NULL AS \"result\"",
+        "params": [
+          "\"public\".\"jobs_queued\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "index \"jobs_queued\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "create index \"jobs_queued\"",
+        "sql": "CREATE INDEX \"jobs_queued\" ON \"public\".\"jobs\" (\"run_after\") WHERE ((state = 'queued'::text))",
+        "params": []
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify index \"jobs_queued\" exists on \"jobs\" with the planned definition",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_class\" AS \"c\" INNER JOIN \"pg_index\" AS \"i\" ON \"i\".\"indexrelid\" = \"c\".\"oid\" INNER JOIN \"pg_am\" AS \"m\" ON \"m\".\"oid\" = \"c\".\"relam\" WHERE (\"c\".\"oid\" = to_regclass($1) AND (\"c\".\"relkind\" = $2 OR \"c\".\"relkind\" = $3) AND \"i\".\"indrelid\" = to_regclass($4) AND NOT (\"i\".\"indisunique\") AND \"m\".\"amname\" = $5 AND ((\"i\".\"indexprs\" IS NULL AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"i\".\"indkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"i\".\"indrelid\" AND key_attribute.attnum = key_column.attnum) = ($6)::jsonb) AND (SELECT coalesce(jsonb_agg(key_option.option ORDER BY key_option.position), '[]'::jsonb) FROM unnest(\"i\".\"indoption\"::int2[]) WITH ORDINALITY AS key_option(option, position)) = ($7)::jsonb) AND \"i\".\"indpred\" IS NOT NULL)) AS \"result\"",
+        "params": [
+          "\"public\".\"jobs_queued\"",
+          "i",
+          "I",
+          "\"public\".\"jobs\"",
+          "btree",
+          "[\"run_after\"]",
+          "[0]"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "index.messages.messages_history",
+    "label": "Create index \"messages_history\" on \"messages\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "index",
+        "name": "messages_history",
+        "table": "messages"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure index \"messages_history\" does not exist",
+        "sql": "SELECT (to_regclass($1)) IS NULL AS \"result\"",
+        "params": [
+          "\"public\".\"messages_history\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "index \"messages_history\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "create index \"messages_history\"",
+        "sql": "CREATE INDEX \"messages_history\" ON \"public\".\"messages\" (\"conversation_id\", \"session\", \"id\")",
+        "params": []
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify index \"messages_history\" exists on \"messages\" with the planned definition",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_class\" AS \"c\" INNER JOIN \"pg_index\" AS \"i\" ON \"i\".\"indexrelid\" = \"c\".\"oid\" INNER JOIN \"pg_am\" AS \"m\" ON \"m\".\"oid\" = \"c\".\"relam\" WHERE (\"c\".\"oid\" = to_regclass($1) AND (\"c\".\"relkind\" = $2 OR \"c\".\"relkind\" = $3) AND \"i\".\"indrelid\" = to_regclass($4) AND NOT (\"i\".\"indisunique\") AND \"m\".\"amname\" = $5 AND ((\"i\".\"indexprs\" IS NULL AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"i\".\"indkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"i\".\"indrelid\" AND key_attribute.attnum = key_column.attnum) = ($6)::jsonb) AND (SELECT coalesce(jsonb_agg(key_option.option ORDER BY key_option.position), '[]'::jsonb) FROM unnest(\"i\".\"indoption\"::int2[]) WITH ORDINALITY AS key_option(option, position)) = ($7)::jsonb) AND \"i\".\"indpred\" IS NULL)) AS \"result\"",
+        "params": [
+          "\"public\".\"messages_history\"",
+          "i",
+          "I",
+          "\"public\".\"messages\"",
+          "btree",
+          "[\"conversation_id\",\"session\",\"id\"]",
+          "[0,0,0]"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "index.outbox.outbox_waiting",
+    "label": "Create index \"outbox_waiting\" on \"outbox\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "index",
+        "name": "outbox_waiting",
+        "table": "outbox"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure index \"outbox_waiting\" does not exist",
+        "sql": "SELECT (to_regclass($1)) IS NULL AS \"result\"",
+        "params": [
+          "\"public\".\"outbox_waiting\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "index \"outbox_waiting\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "create index \"outbox_waiting\"",
+        "sql": "CREATE INDEX \"outbox_waiting\" ON \"public\".\"outbox\" (\"conversation_id\", \"id\") WHERE ((done_at IS NULL))",
+        "params": []
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify index \"outbox_waiting\" exists on \"outbox\" with the planned definition",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_class\" AS \"c\" INNER JOIN \"pg_index\" AS \"i\" ON \"i\".\"indexrelid\" = \"c\".\"oid\" INNER JOIN \"pg_am\" AS \"m\" ON \"m\".\"oid\" = \"c\".\"relam\" WHERE (\"c\".\"oid\" = to_regclass($1) AND (\"c\".\"relkind\" = $2 OR \"c\".\"relkind\" = $3) AND \"i\".\"indrelid\" = to_regclass($4) AND NOT (\"i\".\"indisunique\") AND \"m\".\"amname\" = $5 AND ((\"i\".\"indexprs\" IS NULL AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"i\".\"indkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"i\".\"indrelid\" AND key_attribute.attnum = key_column.attnum) = ($6)::jsonb) AND (SELECT coalesce(jsonb_agg(key_option.option ORDER BY key_option.position), '[]'::jsonb) FROM unnest(\"i\".\"indoption\"::int2[]) WITH ORDINALITY AS key_option(option, position)) = ($7)::jsonb) AND \"i\".\"indpred\" IS NOT NULL)) AS \"result\"",
+        "params": [
+          "\"public\".\"outbox_waiting\"",
+          "i",
+          "I",
+          "\"public\".\"outbox\"",
+          "btree",
+          "[\"conversation_id\",\"id\"]",
+          "[0,0]"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "index.proposal_events.proposal_events_proposal",
+    "label": "Create index \"proposal_events_proposal\" on \"proposal_events\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "index",
+        "name": "proposal_events_proposal",
+        "table": "proposal_events"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure index \"proposal_events_proposal\" does not exist",
+        "sql": "SELECT (to_regclass($1)) IS NULL AS \"result\"",
+        "params": [
+          "\"public\".\"proposal_events_proposal\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "index \"proposal_events_proposal\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "create index \"proposal_events_proposal\"",
+        "sql": "CREATE INDEX \"proposal_events_proposal\" ON \"public\".\"proposal_events\" (\"proposal_id\", \"id\")",
+        "params": []
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify index \"proposal_events_proposal\" exists on \"proposal_events\" with the planned definition",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_class\" AS \"c\" INNER JOIN \"pg_index\" AS \"i\" ON \"i\".\"indexrelid\" = \"c\".\"oid\" INNER JOIN \"pg_am\" AS \"m\" ON \"m\".\"oid\" = \"c\".\"relam\" WHERE (\"c\".\"oid\" = to_regclass($1) AND (\"c\".\"relkind\" = $2 OR \"c\".\"relkind\" = $3) AND \"i\".\"indrelid\" = to_regclass($4) AND NOT (\"i\".\"indisunique\") AND \"m\".\"amname\" = $5 AND ((\"i\".\"indexprs\" IS NULL AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"i\".\"indkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"i\".\"indrelid\" AND key_attribute.attnum = key_column.attnum) = ($6)::jsonb) AND (SELECT coalesce(jsonb_agg(key_option.option ORDER BY key_option.position), '[]'::jsonb) FROM unnest(\"i\".\"indoption\"::int2[]) WITH ORDINALITY AS key_option(option, position)) = ($7)::jsonb) AND \"i\".\"indpred\" IS NULL)) AS \"result\"",
+        "params": [
+          "\"public\".\"proposal_events_proposal\"",
+          "i",
+          "I",
+          "\"public\".\"proposal_events\"",
+          "btree",
+          "[\"proposal_id\",\"id\"]",
+          "[0,0]"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "index.proposals.proposals_one_per_line",
+    "label": "Create index \"proposals_one_per_line\" on \"proposals\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "index",
+        "name": "proposals_one_per_line",
+        "table": "proposals"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure index \"proposals_one_per_line\" does not exist",
+        "sql": "SELECT (to_regclass($1)) IS NULL AS \"result\"",
+        "params": [
+          "\"public\".\"proposals_one_per_line\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "index \"proposals_one_per_line\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "create index \"proposals_one_per_line\"",
+        "sql": "CREATE UNIQUE INDEX \"proposals_one_per_line\" ON \"public\".\"proposals\" (\"order_line_id\") WHERE ((state <> ALL (ARRAY['failed'::text, 'expired'::text])))",
+        "params": []
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify index \"proposals_one_per_line\" exists on \"proposals\" with the planned definition",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_class\" AS \"c\" INNER JOIN \"pg_index\" AS \"i\" ON \"i\".\"indexrelid\" = \"c\".\"oid\" INNER JOIN \"pg_am\" AS \"m\" ON \"m\".\"oid\" = \"c\".\"relam\" WHERE (\"c\".\"oid\" = to_regclass($1) AND (\"c\".\"relkind\" = $2 OR \"c\".\"relkind\" = $3) AND \"i\".\"indrelid\" = to_regclass($4) AND \"i\".\"indisunique\" AND \"m\".\"amname\" = $5 AND ((\"i\".\"indexprs\" IS NULL AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"i\".\"indkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"i\".\"indrelid\" AND key_attribute.attnum = key_column.attnum) = ($6)::jsonb) AND (SELECT coalesce(jsonb_agg(key_option.option ORDER BY key_option.position), '[]'::jsonb) FROM unnest(\"i\".\"indoption\"::int2[]) WITH ORDINALITY AS key_option(option, position)) = ($7)::jsonb) AND \"i\".\"indpred\" IS NOT NULL)) AS \"result\"",
+        "params": [
+          "\"public\".\"proposals_one_per_line\"",
+          "i",
+          "I",
+          "\"public\".\"proposals\"",
+          "btree",
+          "[\"order_line_id\"]",
+          "[0]"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "index.proposals.proposals_order",
+    "label": "Create index \"proposals_order\" on \"proposals\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "index",
+        "name": "proposals_order",
+        "table": "proposals"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure index \"proposals_order\" does not exist",
+        "sql": "SELECT (to_regclass($1)) IS NULL AS \"result\"",
+        "params": [
+          "\"public\".\"proposals_order\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "index \"proposals_order\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "create index \"proposals_order\"",
+        "sql": "CREATE INDEX \"proposals_order\" ON \"public\".\"proposals\" (\"order_id\")",
+        "params": []
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify index \"proposals_order\" exists on \"proposals\" with the planned definition",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_class\" AS \"c\" INNER JOIN \"pg_index\" AS \"i\" ON \"i\".\"indexrelid\" = \"c\".\"oid\" INNER JOIN \"pg_am\" AS \"m\" ON \"m\".\"oid\" = \"c\".\"relam\" WHERE (\"c\".\"oid\" = to_regclass($1) AND (\"c\".\"relkind\" = $2 OR \"c\".\"relkind\" = $3) AND \"i\".\"indrelid\" = to_regclass($4) AND NOT (\"i\".\"indisunique\") AND \"m\".\"amname\" = $5 AND ((\"i\".\"indexprs\" IS NULL AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"i\".\"indkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"i\".\"indrelid\" AND key_attribute.attnum = key_column.attnum) = ($6)::jsonb) AND (SELECT coalesce(jsonb_agg(key_option.option ORDER BY key_option.position), '[]'::jsonb) FROM unnest(\"i\".\"indoption\"::int2[]) WITH ORDINALITY AS key_option(option, position)) = ($7)::jsonb) AND \"i\".\"indpred\" IS NULL)) AS \"result\"",
+        "params": [
+          "\"public\".\"proposals_order\"",
+          "i",
+          "I",
+          "\"public\".\"proposals\"",
+          "btree",
+          "[\"order_id\"]",
+          "[0]"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "index.proposals.proposals_state",
+    "label": "Create index \"proposals_state\" on \"proposals\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "index",
+        "name": "proposals_state",
+        "table": "proposals"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure index \"proposals_state\" does not exist",
+        "sql": "SELECT (to_regclass($1)) IS NULL AS \"result\"",
+        "params": [
+          "\"public\".\"proposals_state\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "index \"proposals_state\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "create index \"proposals_state\"",
+        "sql": "CREATE INDEX \"proposals_state\" ON \"public\".\"proposals\" (\"state\", \"requested_at\")",
+        "params": []
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify index \"proposals_state\" exists on \"proposals\" with the planned definition",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_class\" AS \"c\" INNER JOIN \"pg_index\" AS \"i\" ON \"i\".\"indexrelid\" = \"c\".\"oid\" INNER JOIN \"pg_am\" AS \"m\" ON \"m\".\"oid\" = \"c\".\"relam\" WHERE (\"c\".\"oid\" = to_regclass($1) AND (\"c\".\"relkind\" = $2 OR \"c\".\"relkind\" = $3) AND \"i\".\"indrelid\" = to_regclass($4) AND NOT (\"i\".\"indisunique\") AND \"m\".\"amname\" = $5 AND ((\"i\".\"indexprs\" IS NULL AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"i\".\"indkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"i\".\"indrelid\" AND key_attribute.attnum = key_column.attnum) = ($6)::jsonb) AND (SELECT coalesce(jsonb_agg(key_option.option ORDER BY key_option.position), '[]'::jsonb) FROM unnest(\"i\".\"indoption\"::int2[]) WITH ORDINALITY AS key_option(option, position)) = ($7)::jsonb) AND \"i\".\"indpred\" IS NULL)) AS \"result\"",
+        "params": [
+          "\"public\".\"proposals_state\"",
+          "i",
+          "I",
+          "\"public\".\"proposals\"",
+          "btree",
+          "[\"state\",\"requested_at\"]",
+          "[0,0]"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "index.webhook_events.webhook_events_waiting",
+    "label": "Create index \"webhook_events_waiting\" on \"webhook_events\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "index",
+        "name": "webhook_events_waiting",
+        "table": "webhook_events"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure index \"webhook_events_waiting\" does not exist",
+        "sql": "SELECT (to_regclass($1)) IS NULL AS \"result\"",
+        "params": [
+          "\"public\".\"webhook_events_waiting\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "index \"webhook_events_waiting\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "create index \"webhook_events_waiting\"",
+        "sql": "CREATE INDEX \"webhook_events_waiting\" ON \"public\".\"webhook_events\" (\"conversation_id\", \"message_id\") WHERE ((processed_at IS NULL))",
+        "params": []
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify index \"webhook_events_waiting\" exists on \"webhook_events\" with the planned definition",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_class\" AS \"c\" INNER JOIN \"pg_index\" AS \"i\" ON \"i\".\"indexrelid\" = \"c\".\"oid\" INNER JOIN \"pg_am\" AS \"m\" ON \"m\".\"oid\" = \"c\".\"relam\" WHERE (\"c\".\"oid\" = to_regclass($1) AND (\"c\".\"relkind\" = $2 OR \"c\".\"relkind\" = $3) AND \"i\".\"indrelid\" = to_regclass($4) AND NOT (\"i\".\"indisunique\") AND \"m\".\"amname\" = $5 AND ((\"i\".\"indexprs\" IS NULL AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"i\".\"indkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"i\".\"indrelid\" AND key_attribute.attnum = key_column.attnum) = ($6)::jsonb) AND (SELECT coalesce(jsonb_agg(key_option.option ORDER BY key_option.position), '[]'::jsonb) FROM unnest(\"i\".\"indoption\"::int2[]) WITH ORDINALITY AS key_option(option, position)) = ($7)::jsonb) AND \"i\".\"indpred\" IS NOT NULL)) AS \"result\"",
+        "params": [
+          "\"public\".\"webhook_events_waiting\"",
+          "i",
+          "I",
+          "\"public\".\"webhook_events\"",
+          "btree",
+          "[\"conversation_id\",\"message_id\"]",
+          "[0,0]"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "foreignKey.jobs.jobs_proposal_id_fkey",
+    "label": "Add foreign key \"jobs_proposal_id_fkey\" on \"jobs\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "foreignKey",
+        "name": "jobs_proposal_id_fkey",
+        "table": "jobs"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure FK \"jobs_proposal_id_fkey\" does not exist",
+        "sql": "SELECT NOT EXISTS (SELECT 1 AS \"one\" FROM \"pg_constraint\" AS \"c\" INNER JOIN \"pg_namespace\" AS \"n\" ON \"n\".\"oid\" = \"c\".\"connamespace\" WHERE (\"c\".\"conname\" = $1 AND \"n\".\"nspname\" = $2 AND \"c\".\"conrelid\" = to_regclass($3))) AS \"result\"",
+        "params": [
+          "jobs_proposal_id_fkey",
+          "public",
+          "\"public\".\"jobs\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "FK \"jobs_proposal_id_fkey\" on \"jobs\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "add FK \"jobs_proposal_id_fkey\"",
+        "sql": "ALTER TABLE \"public\".\"jobs\"\nADD CONSTRAINT \"jobs_proposal_id_fkey\"\nFOREIGN KEY (\"proposal_id\")\nREFERENCES \"public\".\"proposals\" (\"id\")"
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify FK \"jobs_proposal_id_fkey\" exists with the planned columns, referenced table and actions",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_constraint\" AS \"c\" INNER JOIN \"pg_namespace\" AS \"n\" ON \"n\".\"oid\" = \"c\".\"connamespace\" WHERE (\"c\".\"conname\" = $1 AND \"n\".\"nspname\" = $2 AND \"c\".\"conrelid\" = to_regclass($3) AND \"c\".\"contype\" = $4 AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"c\".\"conkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"c\".\"conrelid\" AND key_attribute.attnum = key_column.attnum) = ($5)::jsonb AND \"c\".\"confrelid\" = to_regclass($6) AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"c\".\"confkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"c\".\"confrelid\" AND key_attribute.attnum = key_column.attnum) = ($7)::jsonb AND \"c\".\"confdeltype\" = $8 AND \"c\".\"confupdtype\" = $9)) AS \"result\"",
+        "params": [
+          "jobs_proposal_id_fkey",
+          "public",
+          "\"public\".\"jobs\"",
+          "f",
+          "[\"proposal_id\"]",
+          "\"public\".\"proposals\"",
+          "[\"id\"]",
+          "a",
+          "a"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "foreignKey.model_calls.model_calls_run_id_fkey",
+    "label": "Add foreign key \"model_calls_run_id_fkey\" on \"model_calls\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "foreignKey",
+        "name": "model_calls_run_id_fkey",
+        "table": "model_calls"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure FK \"model_calls_run_id_fkey\" does not exist",
+        "sql": "SELECT NOT EXISTS (SELECT 1 AS \"one\" FROM \"pg_constraint\" AS \"c\" INNER JOIN \"pg_namespace\" AS \"n\" ON \"n\".\"oid\" = \"c\".\"connamespace\" WHERE (\"c\".\"conname\" = $1 AND \"n\".\"nspname\" = $2 AND \"c\".\"conrelid\" = to_regclass($3))) AS \"result\"",
+        "params": [
+          "model_calls_run_id_fkey",
+          "public",
+          "\"public\".\"model_calls\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "FK \"model_calls_run_id_fkey\" on \"model_calls\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "add FK \"model_calls_run_id_fkey\"",
+        "sql": "ALTER TABLE \"public\".\"model_calls\"\nADD CONSTRAINT \"model_calls_run_id_fkey\"\nFOREIGN KEY (\"run_id\")\nREFERENCES \"public\".\"runs\" (\"id\")"
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify FK \"model_calls_run_id_fkey\" exists with the planned columns, referenced table and actions",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_constraint\" AS \"c\" INNER JOIN \"pg_namespace\" AS \"n\" ON \"n\".\"oid\" = \"c\".\"connamespace\" WHERE (\"c\".\"conname\" = $1 AND \"n\".\"nspname\" = $2 AND \"c\".\"conrelid\" = to_regclass($3) AND \"c\".\"contype\" = $4 AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"c\".\"conkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"c\".\"conrelid\" AND key_attribute.attnum = key_column.attnum) = ($5)::jsonb AND \"c\".\"confrelid\" = to_regclass($6) AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"c\".\"confkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"c\".\"confrelid\" AND key_attribute.attnum = key_column.attnum) = ($7)::jsonb AND \"c\".\"confdeltype\" = $8 AND \"c\".\"confupdtype\" = $9)) AS \"result\"",
+        "params": [
+          "model_calls_run_id_fkey",
+          "public",
+          "\"public\".\"model_calls\"",
+          "f",
+          "[\"run_id\"]",
+          "\"public\".\"runs\"",
+          "[\"id\"]",
+          "a",
+          "a"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "foreignKey.proposal_events.proposal_events_proposal_id_fkey",
+    "label": "Add foreign key \"proposal_events_proposal_id_fkey\" on \"proposal_events\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "foreignKey",
+        "name": "proposal_events_proposal_id_fkey",
+        "table": "proposal_events"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure FK \"proposal_events_proposal_id_fkey\" does not exist",
+        "sql": "SELECT NOT EXISTS (SELECT 1 AS \"one\" FROM \"pg_constraint\" AS \"c\" INNER JOIN \"pg_namespace\" AS \"n\" ON \"n\".\"oid\" = \"c\".\"connamespace\" WHERE (\"c\".\"conname\" = $1 AND \"n\".\"nspname\" = $2 AND \"c\".\"conrelid\" = to_regclass($3))) AS \"result\"",
+        "params": [
+          "proposal_events_proposal_id_fkey",
+          "public",
+          "\"public\".\"proposal_events\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "FK \"proposal_events_proposal_id_fkey\" on \"proposal_events\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "add FK \"proposal_events_proposal_id_fkey\"",
+        "sql": "ALTER TABLE \"public\".\"proposal_events\"\nADD CONSTRAINT \"proposal_events_proposal_id_fkey\"\nFOREIGN KEY (\"proposal_id\")\nREFERENCES \"public\".\"proposals\" (\"id\")"
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify FK \"proposal_events_proposal_id_fkey\" exists with the planned columns, referenced table and actions",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_constraint\" AS \"c\" INNER JOIN \"pg_namespace\" AS \"n\" ON \"n\".\"oid\" = \"c\".\"connamespace\" WHERE (\"c\".\"conname\" = $1 AND \"n\".\"nspname\" = $2 AND \"c\".\"conrelid\" = to_regclass($3) AND \"c\".\"contype\" = $4 AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"c\".\"conkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"c\".\"conrelid\" AND key_attribute.attnum = key_column.attnum) = ($5)::jsonb AND \"c\".\"confrelid\" = to_regclass($6) AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"c\".\"confkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"c\".\"confrelid\" AND key_attribute.attnum = key_column.attnum) = ($7)::jsonb AND \"c\".\"confdeltype\" = $8 AND \"c\".\"confupdtype\" = $9)) AS \"result\"",
+        "params": [
+          "proposal_events_proposal_id_fkey",
+          "public",
+          "\"public\".\"proposal_events\"",
+          "f",
+          "[\"proposal_id\"]",
+          "\"public\".\"proposals\"",
+          "[\"id\"]",
+          "a",
+          "a"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "foreignKey.proposals.proposals_decided_by_fkey",
+    "label": "Add foreign key \"proposals_decided_by_fkey\" on \"proposals\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "foreignKey",
+        "name": "proposals_decided_by_fkey",
+        "table": "proposals"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure FK \"proposals_decided_by_fkey\" does not exist",
+        "sql": "SELECT NOT EXISTS (SELECT 1 AS \"one\" FROM \"pg_constraint\" AS \"c\" INNER JOIN \"pg_namespace\" AS \"n\" ON \"n\".\"oid\" = \"c\".\"connamespace\" WHERE (\"c\".\"conname\" = $1 AND \"n\".\"nspname\" = $2 AND \"c\".\"conrelid\" = to_regclass($3))) AS \"result\"",
+        "params": [
+          "proposals_decided_by_fkey",
+          "public",
+          "\"public\".\"proposals\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "FK \"proposals_decided_by_fkey\" on \"proposals\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "add FK \"proposals_decided_by_fkey\"",
+        "sql": "ALTER TABLE \"public\".\"proposals\"\nADD CONSTRAINT \"proposals_decided_by_fkey\"\nFOREIGN KEY (\"decided_by\")\nREFERENCES \"public\".\"staff\" (\"id\")"
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify FK \"proposals_decided_by_fkey\" exists with the planned columns, referenced table and actions",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_constraint\" AS \"c\" INNER JOIN \"pg_namespace\" AS \"n\" ON \"n\".\"oid\" = \"c\".\"connamespace\" WHERE (\"c\".\"conname\" = $1 AND \"n\".\"nspname\" = $2 AND \"c\".\"conrelid\" = to_regclass($3) AND \"c\".\"contype\" = $4 AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"c\".\"conkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"c\".\"conrelid\" AND key_attribute.attnum = key_column.attnum) = ($5)::jsonb AND \"c\".\"confrelid\" = to_regclass($6) AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"c\".\"confkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"c\".\"confrelid\" AND key_attribute.attnum = key_column.attnum) = ($7)::jsonb AND \"c\".\"confdeltype\" = $8 AND \"c\".\"confupdtype\" = $9)) AS \"result\"",
+        "params": [
+          "proposals_decided_by_fkey",
+          "public",
+          "\"public\".\"proposals\"",
+          "f",
+          "[\"decided_by\"]",
+          "\"public\".\"staff\"",
+          "[\"id\"]",
+          "a",
+          "a"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "foreignKey.proposals.proposals_run_id_fkey",
+    "label": "Add foreign key \"proposals_run_id_fkey\" on \"proposals\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "foreignKey",
+        "name": "proposals_run_id_fkey",
+        "table": "proposals"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure FK \"proposals_run_id_fkey\" does not exist",
+        "sql": "SELECT NOT EXISTS (SELECT 1 AS \"one\" FROM \"pg_constraint\" AS \"c\" INNER JOIN \"pg_namespace\" AS \"n\" ON \"n\".\"oid\" = \"c\".\"connamespace\" WHERE (\"c\".\"conname\" = $1 AND \"n\".\"nspname\" = $2 AND \"c\".\"conrelid\" = to_regclass($3))) AS \"result\"",
+        "params": [
+          "proposals_run_id_fkey",
+          "public",
+          "\"public\".\"proposals\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "FK \"proposals_run_id_fkey\" on \"proposals\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "add FK \"proposals_run_id_fkey\"",
+        "sql": "ALTER TABLE \"public\".\"proposals\"\nADD CONSTRAINT \"proposals_run_id_fkey\"\nFOREIGN KEY (\"run_id\")\nREFERENCES \"public\".\"runs\" (\"id\")"
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify FK \"proposals_run_id_fkey\" exists with the planned columns, referenced table and actions",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_constraint\" AS \"c\" INNER JOIN \"pg_namespace\" AS \"n\" ON \"n\".\"oid\" = \"c\".\"connamespace\" WHERE (\"c\".\"conname\" = $1 AND \"n\".\"nspname\" = $2 AND \"c\".\"conrelid\" = to_regclass($3) AND \"c\".\"contype\" = $4 AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"c\".\"conkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"c\".\"conrelid\" AND key_attribute.attnum = key_column.attnum) = ($5)::jsonb AND \"c\".\"confrelid\" = to_regclass($6) AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"c\".\"confkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"c\".\"confrelid\" AND key_attribute.attnum = key_column.attnum) = ($7)::jsonb AND \"c\".\"confdeltype\" = $8 AND \"c\".\"confupdtype\" = $9)) AS \"result\"",
+        "params": [
+          "proposals_run_id_fkey",
+          "public",
+          "\"public\".\"proposals\"",
+          "f",
+          "[\"run_id\"]",
+          "\"public\".\"runs\"",
+          "[\"id\"]",
+          "a",
+          "a"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "foreignKey.tool_calls.tool_calls_run_id_fkey",
+    "label": "Add foreign key \"tool_calls_run_id_fkey\" on \"tool_calls\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "foreignKey",
+        "name": "tool_calls_run_id_fkey",
+        "table": "tool_calls"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure FK \"tool_calls_run_id_fkey\" does not exist",
+        "sql": "SELECT NOT EXISTS (SELECT 1 AS \"one\" FROM \"pg_constraint\" AS \"c\" INNER JOIN \"pg_namespace\" AS \"n\" ON \"n\".\"oid\" = \"c\".\"connamespace\" WHERE (\"c\".\"conname\" = $1 AND \"n\".\"nspname\" = $2 AND \"c\".\"conrelid\" = to_regclass($3))) AS \"result\"",
+        "params": [
+          "tool_calls_run_id_fkey",
+          "public",
+          "\"public\".\"tool_calls\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "FK \"tool_calls_run_id_fkey\" on \"tool_calls\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "add FK \"tool_calls_run_id_fkey\"",
+        "sql": "ALTER TABLE \"public\".\"tool_calls\"\nADD CONSTRAINT \"tool_calls_run_id_fkey\"\nFOREIGN KEY (\"run_id\")\nREFERENCES \"public\".\"runs\" (\"id\")"
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify FK \"tool_calls_run_id_fkey\" exists with the planned columns, referenced table and actions",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_constraint\" AS \"c\" INNER JOIN \"pg_namespace\" AS \"n\" ON \"n\".\"oid\" = \"c\".\"connamespace\" WHERE (\"c\".\"conname\" = $1 AND \"n\".\"nspname\" = $2 AND \"c\".\"conrelid\" = to_regclass($3) AND \"c\".\"contype\" = $4 AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"c\".\"conkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"c\".\"conrelid\" AND key_attribute.attnum = key_column.attnum) = ($5)::jsonb AND \"c\".\"confrelid\" = to_regclass($6) AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"c\".\"confkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"c\".\"confrelid\" AND key_attribute.attnum = key_column.attnum) = ($7)::jsonb AND \"c\".\"confdeltype\" = $8 AND \"c\".\"confupdtype\" = $9)) AS \"result\"",
+        "params": [
+          "tool_calls_run_id_fkey",
+          "public",
+          "\"public\".\"tool_calls\"",
+          "f",
+          "[\"run_id\"]",
+          "\"public\".\"runs\"",
+          "[\"id\"]",
+          "a",
+          "a"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "foreignKey.webhook_events.webhook_events_run_id_fkey",
+    "label": "Add foreign key \"webhook_events_run_id_fkey\" on \"webhook_events\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "foreignKey",
+        "name": "webhook_events_run_id_fkey",
+        "table": "webhook_events"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure FK \"webhook_events_run_id_fkey\" does not exist",
+        "sql": "SELECT NOT EXISTS (SELECT 1 AS \"one\" FROM \"pg_constraint\" AS \"c\" INNER JOIN \"pg_namespace\" AS \"n\" ON \"n\".\"oid\" = \"c\".\"connamespace\" WHERE (\"c\".\"conname\" = $1 AND \"n\".\"nspname\" = $2 AND \"c\".\"conrelid\" = to_regclass($3))) AS \"result\"",
+        "params": [
+          "webhook_events_run_id_fkey",
+          "public",
+          "\"public\".\"webhook_events\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "FK \"webhook_events_run_id_fkey\" on \"webhook_events\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "add FK \"webhook_events_run_id_fkey\"",
+        "sql": "ALTER TABLE \"public\".\"webhook_events\"\nADD CONSTRAINT \"webhook_events_run_id_fkey\"\nFOREIGN KEY (\"run_id\")\nREFERENCES \"public\".\"runs\" (\"id\")"
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify FK \"webhook_events_run_id_fkey\" exists with the planned columns, referenced table and actions",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_constraint\" AS \"c\" INNER JOIN \"pg_namespace\" AS \"n\" ON \"n\".\"oid\" = \"c\".\"connamespace\" WHERE (\"c\".\"conname\" = $1 AND \"n\".\"nspname\" = $2 AND \"c\".\"conrelid\" = to_regclass($3) AND \"c\".\"contype\" = $4 AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"c\".\"conkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"c\".\"conrelid\" AND key_attribute.attnum = key_column.attnum) = ($5)::jsonb AND \"c\".\"confrelid\" = to_regclass($6) AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"c\".\"confkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"c\".\"confrelid\" AND key_attribute.attnum = key_column.attnum) = ($7)::jsonb AND \"c\".\"confdeltype\" = $8 AND \"c\".\"confupdtype\" = $9)) AS \"result\"",
+        "params": [
+          "webhook_events_run_id_fkey",
+          "public",
+          "\"public\".\"webhook_events\"",
+          "f",
+          "[\"run_id\"]",
+          "\"public\".\"runs\"",
+          "[\"id\"]",
+          "a",
+          "a"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "trigger.proposal_events.append_only",
+    "label": "Refuse changes to proposal_events",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres"
+    },
+    "precheck": [
+      {
+        "description": "proposal_events exists",
+        "sql": "select to_regclass('public.proposal_events') is not null as \"result\""
+      }
+    ],
+    "execute": [
+      {
+        "description": "function that refuses",
+        "sql": "create or replace function public.refuse_change() returns trigger language plpgsql as $$\nbegin\n  raise exception 'proposal_events is append only';\nend $$"
+      },
+      {
+        "description": "trigger before update or delete",
+        "sql": "create trigger proposal_events_append_only before update or delete on public.proposal_events\n  for each row execute function public.refuse_change()"
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "the trigger is there and enabled",
+        "sql": "select exists (select 1 from pg_trigger where tgname = 'proposal_events_append_only' and tgrelid = to_regclass('public.proposal_events') and tgenabled <> 'D') as \"result\""
+      }
+    ]
+  }
+]

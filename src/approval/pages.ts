@@ -85,7 +85,7 @@ export interface ProposalView {
   store: { checks: Check[]; line: OrderLine } | 'unavailable' | null
   customerMessages: { content: string; received_at: Date }[]
   events: { from_state: ProposalState | null; to_state: ProposalState; actor: string; detail: string | null; at: Date }[]
-  modelCalls: { served_by: string; stop_reason: string; input_tokens: number; output_tokens: number; duration_ms: number }[]
+  modelCalls: { served_by: string | null; stop_reason: string; input_tokens: number | null; output_tokens: number | null; duration_ms: number }[]
   toolCalls: { name: string; input: string; result: string; is_error: boolean; duration_ms: number }[]
   conversationUrl: string
 }
@@ -135,7 +135,7 @@ ${decision(view, user.csrf)}
 <h2>History</h2>
 <ol>${view.events.map((e) => html`<li>${time(e.at)}: ${STATE[e.to_state]}, by ${e.actor}${e.detail ? `. ${e.detail}` : ''}</li>`)}</ol>
 <h2>How the assistant got here</h2>
-<p>${view.modelCalls.length} model ${view.modelCalls.length === 1 ? 'call' : 'calls'}${view.modelCalls[0] ? ` to ${view.modelCalls[0].served_by}, ${view.modelCalls.reduce((n, c) => n + c.input_tokens, 0)} input and ${view.modelCalls.reduce((n, c) => n + c.output_tokens, 0)} output tokens, ${(view.modelCalls.reduce((n, c) => n + c.duration_ms, 0) / 1000).toFixed(1)} seconds` : ''}.</p>
+<p>${view.modelCalls.length} model ${view.modelCalls.length === 1 ? 'call' : 'calls'}${view.modelCalls[0] ? ` to ${view.modelCalls[0].served_by ?? 'an unknown model'}, ${view.modelCalls.reduce((n, c) => n + (c.input_tokens ?? 0), 0)} input and ${view.modelCalls.reduce((n, c) => n + (c.output_tokens ?? 0), 0)} output tokens, ${(view.modelCalls.reduce((n, c) => n + c.duration_ms, 0) / 1000).toFixed(1)} seconds` : ''}.</p>
 ${view.toolCalls.map((t) => html`<details><summary>${t.name}${t.is_error ? ' (error)' : ''}</summary><pre>${t.input}</pre><pre>${t.result}</pre></details>`)}`,
     user,
   )

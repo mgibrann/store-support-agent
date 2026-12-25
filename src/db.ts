@@ -1,43 +1,57 @@
-import { readdir, readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import { createPostgresControlClient } from '@prisma/orm-postgres/control'
+import postgres, { type PostgresClient, type PostgresTransactionContext } from '@prisma/orm-postgres/runtime'
+import { contractFromJson } from '@prisma/orm-postgres/static'
 import pg from 'pg'
+import type { Contract } from './prisma/contract.d.ts'
+import contractJson from './prisma/contract.json' with { type: 'json' }
 
-export type Db = pg.Pool
+const contract = contractFromJson<Contract>(contractJson)
 
-export type Queryable = Pick<Db, 'query'>
+export type Db = PostgresClient<Contract>
+type Tx = PostgresTransactionContext<Contract>
+// The database, or a transaction on it.
+export type Queryable = Pick<Db & Tx, 'orm' | 'raw' | 'query' | 'execute'>
+
+// Codecs, for the columns of raw SQL.
+export const TIMESTAMP = 'pg/timestamptz-date@1'
+export const INT = 'pg/int4@1'
+export const BIGINT = 'pg/int8number@1'
+export const TEXT = 'pg/text@1'
+export const BOOLEAN = 'pg/bool@1'
 
 // When a new history starts, a reply or handover still waiting was meant for the old one. A refund's
 // result still counts after the conversation is resolved, but must not reach another customer.
 // Notes and reopening are for staff, so they are always kept.
 export async function discardUnsent(db: Queryable, conversationId: number, because: 'resolved' | 'other_customer'): Promise<void> {
   const kinds = because === 'resolved' ? ['reply', 'open'] : ['reply', 'open', 'result']
-  await db.query('update outbox set done_at = now() where conversation_id = $1 and done_at is null and kind = any($2)', [conversationId, kinds])
+  await db.orm.public.Outbox.where({ conversation_id: conversationId, done_at: null })
+    .where((message) => message.kind.in(kinds))
+    .updateAndCount((_, { fns }) => ({ done_at: fns.raw`now()`.returns(TIMESTAMP) }))
 }
 
 export async function openDb(url: string): Promise<Db> {
   await createDatabaseIfMissing(url)
-  const pool = new pg.Pool({ connectionString: url, max: 10 })
-  pool.on('error', (error) => console.error('database connection lost:', error.message))
-  await migrate(pool)
-  return pool
+  await migrate(url)
+  return postgres({ contract, url })
 }
 
-const MIGRATION_LOCK = 45670001
-
-// Applies the files in migrations/ that this database has not had yet, in order. All of them or none.
-export async function migrate(db: Db): Promise<void> {
-  const folder = new URL('./migrations/', import.meta.url)
-  const files = (await readdir(folder)).filter((file) => file.endsWith('.sql')).sort()
-  await transaction(db, async (client) => {
-    await client.query('select pg_advisory_xact_lock($1)', [MIGRATION_LOCK])
-    await client.query('create table if not exists schema_migrations (name text primary key, applied_at timestamptz not null default now())')
-    const { rows } = await client.query('select name from schema_migrations')
-    const applied = new Set(rows.map((row) => row.name))
-    for (const file of files) {
-      if (applied.has(file)) continue
-      await client.query(await readFile(new URL(file, folder), 'utf8'))
-      await client.query('insert into schema_migrations (name) values ($1)', [file])
-    }
-  })
+// Applies the migrations in migrations/ that this database has not had yet. Prisma skips what is there
+// already, so this also takes over a database from before Prisma. It refuses one whose tables differ,
+// and lets only one service at a time do this.
+export async function migrate(url: string): Promise<void> {
+  const control = createPostgresControlClient({ connection: url })
+  try {
+    const result = await control.migrate({
+      contract,
+      migrationsDir: fileURLToPath(new URL('../migrations/', import.meta.url)),
+      // Only for the advice in Prisma's error messages.
+      invocation: { cwd: process.cwd(), configPath: undefined, dbGiven: false },
+    })
+    if (!result.ok) throw result.failure
+  } finally {
+    await control.close()
+  }
 }
 
 async function createDatabaseIfMissing(url: string) {
@@ -52,20 +66,5 @@ async function createDatabaseIfMissing(url: string) {
     if (found.rowCount === 0) await client.query(`create database ${name}`)
   } finally {
     await client.end()
-  }
-}
-
-export async function transaction<T>(db: Db, work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
-  const client = await db.connect()
-  try {
-    await client.query('begin')
-    const result = await work(client)
-    await client.query('commit')
-    return result
-  } catch (error) {
-    await client.query('rollback')
-    throw error
-  } finally {
-    client.release()
   }
 }

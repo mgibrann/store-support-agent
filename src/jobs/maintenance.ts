@@ -1,7 +1,7 @@
 // Things that happen because time passes, and not because someone does something.
 import { stuckNote } from '../actions/messages.ts'
 import { expireOld, type Proposal } from '../actions/proposals.ts'
-import { transaction, type Db } from '../db.ts'
+import type { Db } from '../db.ts'
 
 export const MAINTENANCE_INTERVAL_MS = 15_000
 const ALERT_AFTER_MS = 30 * 60 * 1000
@@ -13,15 +13,16 @@ export async function runMaintenance({ db, now }: { db: Db; now: () => Date }): 
 }
 
 async function alertAboutStuckRefunds(db: Db, now: Date) {
-  await transaction(db, async (client) => {
-    const { rows } = await client.query<Proposal>(
-      `update proposals set staff_alerted_at = $1
-       where state in ('approved', 'executing', 'unknown') and staff_alerted_at is null and decided_at <= $2 returning *`,
-      [now, new Date(now.getTime() - ALERT_AFTER_MS)],
-    )
-    for (const proposal of rows) {
-      await client.query("insert into outbox (conversation_id, kind, content) values ($1, 'note', $2), ($1, 'reopen', '')", [proposal.conversation_id, stuckNote(proposal)])
-      await client.query('insert into jobs (conversation_id) values ($1)', [proposal.conversation_id])
+  await db.transaction(async (tx) => {
+    const stuck = await tx.orm.public.Proposal.where({ staff_alerted_at: null })
+      .where((proposal) => proposal.state.in(['approved', 'executing', 'unknown']))
+      .where((proposal) => proposal.decided_at.lte(new Date(now.getTime() - ALERT_AFTER_MS)))
+      .updateAll({ staff_alerted_at: now })
+    for (const proposal of stuck) {
+      const { conversation_id } = proposal
+      await tx.orm.public.Outbox.create({ conversation_id, kind: 'note', content: stuckNote(proposal as Proposal) })
+      await tx.orm.public.Outbox.create({ conversation_id, kind: 'reopen', content: '' })
+      await tx.orm.public.Job.create({ conversation_id })
     }
   })
 }
@@ -29,8 +30,8 @@ async function alertAboutStuckRefunds(db: Db, now: Date) {
 // Messages stay unsent when the helpdesk is down for longer than a job's attempts. The job that
 // failed is used again, so that a long outage does not fill the table.
 async function retryUnsent(db: Db) {
-  await db.query(
-    `with waiting as (
+  await db.execute(
+    db.raw.sql`with waiting as (
        select distinct conversation_id from outbox o
        where done_at is null and created_at < now() - interval '1 minute'
          and not exists (select 1 from jobs j where j.conversation_id = o.conversation_id and j.kind = 'answer' and j.state in ('queued', 'running'))
@@ -39,6 +40,8 @@ async function retryUnsent(db: Db) {
        where id in (select max(id) from jobs where kind = 'answer' and state = 'failed' and conversation_id in (select conversation_id from waiting) group by conversation_id)
        returning conversation_id
      )
-     insert into jobs (conversation_id) select conversation_id from waiting where conversation_id not in (select conversation_id from again)`,
+     insert into jobs (conversation_id) select conversation_id from waiting where conversation_id not in (select conversation_id from again)`
+      .affectedCount()
+      .build(),
   )
 }

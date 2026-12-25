@@ -5,9 +5,9 @@ import type { Helpdesk } from '../src/chatwoot/client.ts'
 import { FALLBACK, GREETING, runNextJob, type WorkerDeps } from '../src/jobs/worker.ts'
 import { emptyDb, fakeHelpdesk, fakeStore, NOW, say, scripted, testDb, use } from './helpers.ts'
 
-const db = await testDb()
-after(() => db.end())
-beforeEach(() => emptyDb(db))
+const { db, sql, end } = await testDb()
+after(end)
+beforeEach(() => emptyDb(sql))
 
 const incoming = (messageId: number, content: string, customerId: string | null = 'cus_andi') =>
   accept(db, { kind: 'message', messageId, conversationId: 9, customerId, content }, 'delivery')
@@ -80,13 +80,13 @@ test('runs and tool calls are recorded', async () => {
   const { helpdesk } = fakeHelpdesk()
   await incoming(1, 'order 7')
   await drain(deps(scripted(use('get_order', { order_number: 7 }), say('Shipped.')), helpdesk))
-  const { rows } = await db.query('select r.stop_cause, t.name, (select count(*)::int from model_calls) as calls from runs r join tool_calls t on t.run_id = r.id')
+  const { rows } = await sql.query('select r.stop_cause, t.name, (select count(*)::int from model_calls) as calls from runs r join tool_calls t on t.run_id = r.id')
   assert.deepEqual(rows, [{ stop_cause: 'reply', name: 'get_order', calls: 2 }])
 })
 
 // A retried job waits a few seconds; this makes it due at once.
 async function retry(workerDeps: WorkerDeps) {
-  await db.query('update jobs set run_after = now()')
+  await sql.query('update jobs set run_after = now()')
   await drain(workerDeps)
 }
 
@@ -129,8 +129,8 @@ test('more than 10 messages in a minute go to staff without a model call', async
 })
 
 async function withEarlierMessages(count: number) {
-  await db.query("insert into conversations (id, customer_id) values (9, 'cus_andi')")
-  await db.query(
+  await sql.query("insert into conversations (id, customer_id) values (9, 'cus_andi')")
+  await sql.query(
     "insert into messages (conversation_id, session, content) select 9, 1, json_build_object('role', 'user', 'content', n::text) from generate_series(1, $1::int) n",
     [count],
   )
@@ -149,7 +149,7 @@ test('the 30th message of a conversation is answered and the 31st goes to staff'
   assert.deepEqual([next.state.sent[0], next.state.status], [FALLBACK, 'open'])
 })
 
-const jobStates = async () => (await db.query('select state from jobs order by id')).rows.map((row) => row.state)
+const jobStates = async () => (await sql.query('select state from jobs order by id')).rows.map((row) => row.state)
 
 async function failThreeTimes(workerDeps: WorkerDeps) {
   await incoming(1, 'my lamp is broken')
@@ -176,6 +176,31 @@ test('when only the note keeps failing, the reply is not followed by an apology'
   }
   await failThreeTimes(deps(scripted(use('handoff', { summary: 'Broken lamp' }), say('Staff will take over.')), { ...helpdesk, note }))
   assert.deepEqual([state.sent, state.status], [[`${GREETING}\n\nStaff will take over.`], 'open'])
+})
+
+test('a job that another worker is just claiming is left to it, and the next one is taken', async () => {
+  const { helpdesk, state } = fakeHelpdesk()
+  await incoming(1, 'hello')
+  await accept(db, { kind: 'message', messageId: 2, conversationId: 10, customerId: null, content: 'hi' }, 'delivery')
+  const other = await sql.connect()
+  try {
+    await other.query('begin')
+    await other.query("update jobs set state = 'running', attempts = attempts + 1 where conversation_id = 9")
+    const worked = runNextJob(deps(scripted(say('One.'), say('Two.')), helpdesk))
+    // A worker that waits for the claim, instead of passing it by, must not hang the test.
+    await Promise.race([worked, new Promise((resolve) => setTimeout(resolve, 2000).unref())])
+    await other.query('commit')
+    assert.equal(await worked, true)
+  } finally {
+    // Closed instead of reused, so that a failure above leaves no open transaction.
+    other.release(true)
+  }
+  const { rows } = await sql.query('select conversation_id, state, attempts from jobs order by conversation_id')
+  assert.deepEqual(rows, [
+    { conversation_id: 9, state: 'running', attempts: 1 },
+    { conversation_id: 10, state: 'done', attempts: 1 },
+  ])
+  assert.equal(state.sent.length, 1)
 })
 
 test('a second worker does not start on a conversation that is being answered', async () => {

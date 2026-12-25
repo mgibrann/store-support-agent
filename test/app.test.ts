@@ -8,8 +8,8 @@ import { loadConfig } from '../src/config.ts'
 import { close, listen } from '../src/listen.ts'
 import { testDb } from './helpers.ts'
 
-const db = await testDb()
-after(() => db.end())
+const { db, sql, end } = await testDb()
+after(end)
 
 async function post(store: Db, body: string, { secret = 'secret', path = '/webhook', stream = false } = {}) {
   const server = await listen(webhookApp(store, 'secret', 1), 0)
@@ -39,25 +39,25 @@ const message = JSON.stringify({
 })
 
 test('webhook: a signed message is stored, an unsigned one is refused', async () => {
-  await db.query('truncate jobs, webhook_events cascade')
-  const stored = async () => (await db.query('select count(*)::int as n from webhook_events')).rows[0].n
+  await sql.query('truncate jobs, webhook_events cascade')
+  const stored = async () => (await sql.query('select count(*)::int as n from webhook_events')).rows[0].n
   assert.equal(await post(db, message, { secret: 'wrong' }), 401)
   assert.equal(await stored(), 0)
   assert.equal(await post(db, message), 200)
   assert.equal(await stored(), 1)
   assert.equal(await post(db, message, { path: '/other' }), 404)
-  await db.query('truncate jobs, webhook_events cascade')
+  await sql.query('truncate jobs, webhook_events cascade')
 })
 
 test('webhook: a body over 1 MB is refused, also when its length is not given', async () => {
   assert.equal(await post(db, 'x'.repeat(1_000_001)), 413)
   assert.equal(await post(db, 'x'.repeat(1_000_001), { stream: true }), 413)
   assert.equal(await post(db, message, { stream: true }), 200)
-  await db.query('truncate jobs, webhook_events cascade')
+  await sql.query('truncate jobs, webhook_events cascade')
 })
 
 test('webhook: a database failure answers 500, so that Chatwoot retries', async () => {
-  const down = { connect: async () => Promise.reject(new Error('database down')) } as unknown as Db
+  const down = { transaction: async () => Promise.reject(new Error('database down')) } as unknown as Db
   assert.equal(await post(down, message), 500)
 })
 

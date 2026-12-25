@@ -1,12 +1,14 @@
+import { param } from '@prisma/orm-postgres/runtime'
 import { runAgent, type Recorder } from '../agent/loop.ts'
 import type { Message, Model } from '../agent/types.ts'
 import type { Helpdesk } from '../chatwoot/client.ts'
-import { discardUnsent, transaction, type Db } from '../db.ts'
+import { BIGINT, BOOLEAN, discardUnsent, INT, TEXT, TIMESTAMP, type Db, type Queryable } from '../db.ts'
 import type { Store } from '../medusa/client.ts'
 import { MAINTENANCE_INTERVAL_MS, runMaintenance } from './maintenance.ts'
 import { executeRefund } from '../actions/execute.ts'
 import { describeAmount, reviewNote, STATE_FOR_MODEL } from '../actions/messages.ts'
 import { insertProposal, proposalsForOrder, type ProposalDraft } from '../actions/proposals.ts'
+import type { Models } from '../prisma/contract.d.ts'
 import type { ToolContext } from '../tools/index.ts'
 
 export const GREETING = "Hi, I'm the store's automated assistant. You can ask for a person at any time."
@@ -32,50 +34,52 @@ export interface WorkerDeps {
 }
 
 interface Event {
-  message_id: string
+  message_id: number
   customer_id: string | null
   content: string
 }
 
 async function waitingEvents(db: Db, conversationId: number): Promise<Event[]> {
-  const { rows } = await db.query(
-    'select message_id, customer_id, content from webhook_events where conversation_id = $1 and processed_at is null order by message_id',
-    [conversationId],
-  )
-  return rows
+  return db.orm.public.WebhookEvent.select('message_id', 'customer_id', 'content')
+    .where({ conversation_id: conversationId, processed_at: null })
+    .orderBy((event) => event.message_id.asc())
+    .all()
 }
 
-async function markProcessed(db: Pick<Db, 'query'>, events: Event[], runId: number | null) {
-  await db.query('update webhook_events set processed_at = now(), run_id = $2 where message_id = any($1::bigint[])', [
-    events.map((event) => event.message_id),
-    runId,
-  ])
+async function markProcessed(db: Queryable, events: Event[], runId: number | null) {
+  await db.orm.public.WebhookEvent.where((event) => event.message_id.in(events.map(({ message_id }) => message_id))).updateAndCount((_, { fns }) => ({
+    processed_at: fns.raw`now()`.returns(TIMESTAMP),
+    run_id: runId,
+  }))
 }
 
 // A new identity gets a new history, so one customer's order data never reaches another.
 async function sessionFor(db: Db, conversationId: number, customerId: string | null): Promise<number> {
-  const changed = await db.query('select 1 from conversations where id = $1 and customer_id is distinct from $2', [conversationId, customerId])
-  if (changed.rowCount) await discardUnsent(db, conversationId, 'other_customer')
-  const { rows } = await db.query(
-    `insert into conversations (id, customer_id) values ($1, $2)
-     on conflict (id) do update set
-       session = conversations.session + (conversations.customer_id is distinct from excluded.customer_id)::int,
-       customer_id = excluded.customer_id
-     returning session`,
-    [conversationId, customerId],
+  const known = await db.orm.public.Conversation.first({ id: conversationId })
+  if (known && known.customer_id !== customerId) await discardUnsent(db, conversationId, 'other_customer')
+  const rows = await db.query(
+    db.raw.sql`insert into conversations (id, customer_id) values (${conversationId}, ${param(customerId, { codecId: TEXT })})
+      on conflict (id) do update set
+        session = conversations.session + (conversations.customer_id is distinct from excluded.customer_id)::int,
+        customer_id = excluded.customer_id
+      returning session`
+      .returnsRow({ session: INT })
+      .build(),
   )
-  return rows[0].session
+  return rows[0]!.session
 }
 
 async function overLimit(db: Db, conversationId: number, history: Message[], events: Event[]): Promise<boolean> {
   const inSession = history.filter((message) => message.role === 'user').length + events.length
   if (inSession > MAX_MESSAGES_PER_SESSION) return true
-  const { rows } = await db.query(
-    "select count(*)::int as n from webhook_events where conversation_id = $1 and received_at > now() - interval '1 minute'",
-    [conversationId],
-  )
-  return rows[0].n > MAX_MESSAGES_PER_MINUTE
+  const { lastMinute } = await db.orm.public.WebhookEvent.where({ conversation_id: conversationId })
+    .where((event, { fns }) => event.received_at.gt(fns.raw`now() - interval '1 minute'`.returns(TIMESTAMP)))
+    .aggregate((aggregate) => ({ lastMinute: aggregate.count() }))
+  return lastMinute > MAX_MESSAGES_PER_MINUTE
 }
+
+// Exactly what JSON.stringify makes of it, so without the fields that are undefined.
+const asJson = (message: Message): Models.public_Message['content'] => JSON.parse(JSON.stringify(message))
 
 const handoverNote = (summary: string) => `Handover from the assistant: ${summary}`
 
@@ -87,30 +91,30 @@ async function save(
   outcome: { events: Event[]; history: Message[]; drafts: ProposalDraft[]; reply: string; handover: string | null; cause: string },
 ) {
   const send = [
-    ['reply', outcome.reply],
-    ...outcome.drafts.map((draft) => ['note', reviewNote(draft, approvalUrl)]),
-    ...(outcome.handover ? [['note', handoverNote(outcome.handover)], ['open', '']] : []),
+    { kind: 'reply', content: outcome.reply },
+    ...outcome.drafts.map((draft) => ({ kind: 'note', content: reviewNote(draft, approvalUrl) })),
+    ...(outcome.handover ? [{ kind: 'note', content: handoverNote(outcome.handover) }, { kind: 'open', content: '' }] : []),
   ]
-  await transaction(db, async (client) => {
+  await db.transaction(async (tx) => {
+    // One at a time, because their order is the order of their IDs.
     for (const message of outcome.history) {
-      await client.query('insert into messages (conversation_id, session, content) values ($1, $2, $3)', [
-        run.conversationId,
-        run.session,
-        JSON.stringify(message),
-      ])
+      await tx.orm.public.Message.create({ conversation_id: run.conversationId, session: run.session, content: asJson(message) })
     }
-    for (const draft of outcome.drafts) await insertProposal(client, draft, run.id, run.conversationId)
-    for (const [kind, content] of send) {
-      await client.query('insert into outbox (conversation_id, kind, content) values ($1, $2, $3)', [run.conversationId, kind, content])
-    }
-    await markProcessed(client, outcome.events, run.id)
-    await client.query('update runs set stop_cause = $2 where id = $1', [run.id, outcome.cause])
+    for (const draft of outcome.drafts) await insertProposal(tx, draft, run.id, run.conversationId)
+    for (const message of send) await tx.orm.public.Outbox.create({ conversation_id: run.conversationId, ...message })
+    await markProcessed(tx, outcome.events, run.id)
+    await tx.orm.public.Run.where({ id: run.id }).updateAndCount({ stop_cause: outcome.cause })
   })
 }
 
+const unsent = (db: Db, conversationId: number) =>
+  db.orm.public.Outbox.where({ conversation_id: conversationId, done_at: null })
+    .orderBy((message) => message.id.asc())
+    .all()
+
 // Sends what is waiting, in order, and records each step as soon as it is done.
 async function deliver({ db, helpdesk }: WorkerDeps, conversationId: number) {
-  const { rows } = await db.query('select id, kind, content from outbox where conversation_id = $1 and done_at is null order by id', [conversationId])
+  const rows = await unsent(db, conversationId)
   if (rows.length === 0) return
   // If staff hold the conversation by now, the agent says nothing more. Notes and results are still sent.
   const status = await helpdesk.status(conversationId)
@@ -121,24 +125,22 @@ async function deliver({ db, helpdesk }: WorkerDeps, conversationId: number) {
     else if (row.kind === 'reopen' && status !== 'open') await helpdesk.handOver(conversationId)
     else if (pending && row.kind === 'reply') await helpdesk.reply(conversationId, row.content)
     else if (pending && row.kind === 'open') await helpdesk.handOver(conversationId)
-    await transaction(db, async (client) => {
-      await client.query('update outbox set done_at = now() where id = $1', [row.id])
+    await db.transaction(async (tx) => {
+      await tx.orm.public.Outbox.where({ id: row.id }).updateAndCount((_, { fns }) => ({ done_at: fns.raw`now()`.returns(TIMESTAMP) }))
       // The model has to know what the customer was told.
-      if (row.kind === 'result') {
-        await client.query('insert into messages (conversation_id, session, content) select id, session, $2 from conversations where id = $1', [
-          conversationId,
-          JSON.stringify({ role: 'assistant', content: row.content }),
-        ])
+      const conversation = row.kind === 'result' ? await tx.orm.public.Conversation.first({ id: conversationId }) : null
+      if (conversation) {
+        const content = asJson({ role: 'assistant', content: row.content })
+        await tx.orm.public.Message.create({ conversation_id: conversationId, session: conversation.session, content })
       }
     })
   }
 }
 
 async function requestsFor(db: Db, customerId: string, orderNumber: number) {
-  const { rows } = await db.query(
-    'select line, quantity, amount, currency, state from proposals where customer_id = $1 and order_number = $2 order by requested_at',
-    [customerId, orderNumber],
-  )
+  const rows = await db.orm.public.Proposal.where({ customer_id: customerId, order_number: orderNumber })
+    .orderBy((proposal) => proposal.requested_at.asc())
+    .all()
   return rows.map((row) => ({ line: row.line, quantity: row.quantity, amount: describeAmount(row), state: STATE_FOR_MODEL[row.state as keyof typeof STATE_FOR_MODEL] }))
 }
 
@@ -156,18 +158,14 @@ export async function answerConversation(deps: WorkerDeps, conversationId: numbe
     // Staff may have taken over since the webhook arrived.
     if ((await helpdesk.status(conversationId)) !== 'pending') return markProcessed(db, events, null)
 
-    const { rows } = await db.query('select content from messages where conversation_id = $1 and session = $2 order by id', [conversationId, session])
-    const history: Message[] = rows.map((row) => row.content)
+    const earlier = await db.orm.public.Message.where({ conversation_id: conversationId, session })
+      .orderBy((message) => message.id.asc())
+      .all()
+    const history = earlier.map((row) => row.content as unknown as Message)
     const question: Message[] = events.map((event) => ({ role: 'user', content: event.content }))
 
-    const run = await db.query('insert into runs (conversation_id, session, model, code_version) values ($1, $2, $3, $4) returning id', [
-      conversationId,
-      session,
-      model.name,
-      deps.codeVersion,
-    ])
-    const runId = Number(run.rows[0].id)
-    const stopped = (cause: string) => db.query('update runs set stop_cause = $2 where id = $1', [runId, cause])
+    const { id: runId } = await db.orm.public.Run.create({ conversation_id: conversationId, session, model: model.name, code_version: deps.codeVersion })
+    const stopped = (cause: string) => db.orm.public.Run.where({ id: runId }).updateAndCount({ stop_cause: cause })
 
     const closing = { id: runId, conversationId, session }
     if (await overLimit(db, conversationId, history, events)) {
@@ -178,21 +176,18 @@ export async function answerConversation(deps: WorkerDeps, conversationId: numbe
 
     const recorder: Recorder = {
       async modelCall(reply, durationMs) {
-        await db.query(
-          `insert into model_calls (run_id, served_by, stop_reason, input_tokens, cached_tokens, output_tokens, duration_ms)
-           values ($1, $2, $3, $4, $5, $6, $7)`,
-          [runId, reply.servedBy, reply.stop, reply.usage.input, reply.usage.cached, reply.usage.output, durationMs],
-        )
+        await db.orm.public.ModelCall.create({
+          run_id: runId,
+          served_by: reply.servedBy,
+          stop_reason: reply.stop,
+          input_tokens: reply.usage.input,
+          cached_tokens: reply.usage.cached,
+          output_tokens: reply.usage.output,
+          duration_ms: durationMs,
+        })
       },
       async toolCall(name, input, result, isError, durationMs) {
-        await db.query('insert into tool_calls (run_id, name, input, result, is_error, duration_ms) values ($1, $2, $3, $4, $5, $6)', [
-          runId,
-          name,
-          input,
-          result,
-          isError,
-          durationMs,
-        ])
+        await db.orm.public.ToolCall.create({ run_id: runId, name, input, result, is_error: isError, duration_ms: durationMs })
       },
     }
     const context: ToolContext = {
@@ -234,51 +229,62 @@ export async function answerConversation(deps: WorkerDeps, conversationId: numbe
 }
 
 interface Job {
-  id: string
-  kind: 'answer' | 'refund'
+  id: number
+  kind: string
   conversation_id: number
   proposal_id: string | null
   attempts: number
 }
 
+async function orderKey(db: Db, proposalId: string): Promise<number> {
+  const rows = await db.query(db.raw.sql`select hashtext(order_id) as key from proposals where id = ${proposalId}::uuid`.returnsRow({ key: INT }).build())
+  return rows[0]!.key
+}
+
 // Returns false when there is nothing to do.
 export async function runNextJob(deps: WorkerDeps): Promise<boolean> {
   const { db } = deps
-  const claimed = await db.query(
-    `update jobs set state = 'running', attempts = attempts + 1
-     where id = (select id from jobs where state = 'queued' and run_after <= now() order by id for update skip locked limit 1)
-     returning id, kind, conversation_id, proposal_id, attempts`,
+  const [job]: Job[] = await db.query(
+    db.raw.sql`update jobs set state = 'running', attempts = attempts + 1
+      where id = (select id from jobs where state = 'queued' and run_after <= now() order by id for update skip locked limit 1)
+      returning id, kind, conversation_id, proposal_id, attempts`
+      .returnsRow({ id: BIGINT, kind: TEXT, conversation_id: INT, proposal_id: { codecId: 'pg/uuid@1', nullable: true }, attempts: INT })
+      .build(),
   )
-  const job: Job | undefined = claimed.rows[0]
   if (!job) return false
 
   // One run at a time per conversation, and one refund at a time per order: Medusa refuses a refund
   // while the order is being changed by another one.
-  const lock = await db.connect()
-  const key =
-    job.kind === 'answer'
-      ? { sql: 'select $1::int as space, $2::int as key', values: [CONVERSATION_LOCK, job.conversation_id] }
-      : { sql: 'select $1::int as space, hashtext(order_id) as key from proposals where id = $2', values: [ORDER_LOCK, job.proposal_id] }
+  const [space, key] = job.kind === 'answer' ? [CONVERSATION_LOCK, job.conversation_id] : [ORDER_LOCK, await orderKey(db, job.proposal_id!)]
+  // The lock belongs to its connection, so this one is kept until the job is done.
+  const lock = await db.runtime().connection()
   try {
-    const { rows } = await lock.query(`select space, key, pg_try_advisory_lock(space, key) as ok from (${key.sql}) as wanted`, key.values)
-    if (!rows[0].ok) {
-      await db.query("update jobs set state = 'queued', attempts = attempts - 1, run_after = now() + interval '1 second' where id = $1", [job.id])
+    const [taken] = await lock.query(db.raw.sql`select pg_try_advisory_lock(${space}::int, ${key}::int) as ok`.returnsRow({ ok: BOOLEAN }).build())
+    if (!taken!.ok) {
+      await db.orm.public.Job.where({ id: job.id }).updateAndCount(({ attempts }, { fns }) => ({
+        state: 'queued',
+        attempts: fns.raw`${attempts} - 1`.returns(INT),
+        run_after: fns.raw`now() + interval '1 second'`.returns(TIMESTAMP),
+      }))
       return true
     }
     try {
       await (job.kind === 'answer' ? answerJob(deps, job) : refundJob(deps, job))
     } finally {
-      await lock.query('select pg_advisory_unlock($1, $2)', [rows[0].space, rows[0].key])
+      await lock.query(db.raw.sql`select pg_advisory_unlock(${space}::int, ${key}::int) as ok`.returnsRow({ ok: BOOLEAN }).build())
     }
   } finally {
-    lock.release()
+    await lock.release()
   }
   return true
 }
 
-const finish = (db: Db, job: Job, state: 'done' | 'failed') => db.query('update jobs set state = $2 where id = $1', [job.id, state])
+const finish = (db: Db, job: Job, state: 'done' | 'failed') => db.orm.public.Job.where({ id: job.id }).updateAndCount({ state })
 const again = (db: Db, job: Job, seconds: number) =>
-  db.query("update jobs set state = 'queued', run_after = now() + make_interval(secs => $2) where id = $1", [job.id, seconds])
+  db.orm.public.Job.where({ id: job.id }).updateAndCount((_, { fns }) => ({
+    state: 'queued',
+    run_after: fns.raw`now() + make_interval(secs => ${seconds}::int)`.returns(TIMESTAMP),
+  }))
 
 async function answerJob(deps: WorkerDeps, job: Job) {
   try {
@@ -308,23 +314,23 @@ async function refundJob(deps: WorkerDeps, job: Job) {
 async function giveUp({ db, helpdesk }: WorkerDeps, conversationId: number) {
   const report = (error: Error) => console.error(`could not hand over conversation ${conversationId}:`, error.message)
   try {
-    const { rows: unsent } = await db.query('select kind, content from outbox where conversation_id = $1 and done_at is null order by id', [conversationId])
+    const left = await unsent(db, conversationId)
     const waiting = await waitingEvents(db, conversationId)
-    const replied = waiting.length === 0 && !unsent.some((row) => row.kind === 'reply')
+    const replied = waiting.length === 0 && !left.some((row) => row.kind === 'reply')
     const status = await helpdesk.status(conversationId)
     // Only a conversation the assistant still holds is answered and opened: a resolved one must stay
     // so, unless a refund needs a person.
     if (status === 'pending' && !replied) await helpdesk.reply(conversationId, FALLBACK).catch(report)
     // Opening comes before the notes: it is what puts the conversation in front of staff. If it
     // fails, everything stays waiting and is tried again later.
-    if (status === 'pending' || (status !== 'open' && unsent.some((row) => row.kind === 'reopen'))) await helpdesk.handOver(conversationId)
+    if (status === 'pending' || (status !== 'open' && left.some((row) => row.kind === 'reopen'))) await helpdesk.handOver(conversationId)
     const notes = [
-      ...unsent.filter((row) => row.kind === 'note').map((row) => row.content),
-      ...unsent.filter((row) => row.kind === 'result').map((row) => `The customer has not been told this, because sending it failed: ${row.content}`),
+      ...left.filter((row) => row.kind === 'note').map((row) => row.content),
+      ...left.filter((row) => row.kind === 'result').map((row) => `The customer has not been told this, because sending it failed: ${row.content}`),
     ]
     if (notes.length === 0) notes.push(handoverNote('The assistant could not process the last message.'))
     for (const note of notes) await helpdesk.note(conversationId, note).catch(report)
-    await db.query('update outbox set done_at = now() where conversation_id = $1 and done_at is null', [conversationId])
+    await db.orm.public.Outbox.where({ conversation_id: conversationId, done_at: null }).updateAndCount((_, { fns }) => ({ done_at: fns.raw`now()`.returns(TIMESTAMP) }))
     await markProcessed(db, waiting, null)
   } catch (error) {
     report(error as Error)

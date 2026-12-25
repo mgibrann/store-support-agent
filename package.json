@@ -4,7 +4,7 @@
   "type": "module",
   "license": "MIT",
   "engines": {
-    "node": ">=22.23.4"
+    "node": "^22.23.4 || ^24.11.0 || >=26.0.0"
   },
   "scripts": {
     "start": "node --env-file=.env src/main.ts",
@@ -13,6 +13,8 @@
     "seed": "node --env-file=.env scripts/stage1/seed-store.ts",
     "test": "node --test 'test/*.test.ts'",
     "typecheck": "tsc --noEmit",
+    "contract": "prisma contract emit",
+    "db:plan": "prisma migration plan",
     "staff:add": "node --env-file=.env scripts/stage2/add-staff.ts",
     "e2e": "node --env-file=.env scripts/stage1/e2e.ts",
     "e2e:refunds": "node --env-file=.env scripts/stage2/e2e.ts",
@@ -21,6 +23,7 @@
   },
   "dependencies": {
     "@hono/node-server": "^2.1.13",
+    "@prisma/orm-postgres": "^8.0.1",
     "hono": "^5.0.5",
     "openai": "^7.80.0",
     "pg": "^8.23.1",
@@ -29,6 +32,7 @@
   "devDependencies": {
     "@types/node": "^22.20.8",
     "@types/pg": "^8.23.1",
+    "prisma": "^8.0.1",
     "typescript": "^7.1.2"
   }
 }

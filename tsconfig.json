@@ -11,5 +11,5 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true
   },
-  "include": ["src", "shop", "test", "scripts/stage1"]
+  "include": ["src", "shop", "test", "scripts", "prisma.config.ts"]
 }

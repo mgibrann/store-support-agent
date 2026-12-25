@@ -10,15 +10,15 @@ import { runNextJob, type WorkerDeps } from '../src/jobs/worker.ts'
 import { medusaStore } from '../src/medusa/client.ts'
 import { emptyDb, fakeHelpdesk, fakeStore, NOW, say, scripted, testDb, usd, use } from './helpers.ts'
 
-const db = await testDb()
-after(() => db.end())
-beforeEach(() => emptyDb(db))
+const { db, sql, end } = await testDb()
+after(end)
+beforeEach(() => emptyDb(sql))
 
 const lampRefund = (quantity = 1) => use('propose_refund', { order_number: 7, line: 1, quantity, reason: 'damaged', customer_words: 'It arrived broken' })
 
 async function shop(...replies: Parameters<typeof scripted>) {
   await addStaff(db, 'rina@shop.example', 'a long enough password')
-  const { rows } = await db.query('select id, email from staff')
+  const { rows } = await sql.query('select id::int, email from staff')
   const { helpdesk, state: chat } = fakeHelpdesk()
   const store = fakeStore()
   const model = scripted(...replies)
@@ -27,11 +27,11 @@ async function shop(...replies: Parameters<typeof scripted>) {
   let message = 0
   // Makes everything due and works until nothing is left that can be done now.
   const work = async () => {
-    await db.query("update jobs set run_after = now() where state = 'queued'")
+    await sql.query("update jobs set run_after = now() where state = 'queued'")
     while (await runNextJob(deps));
   }
   return {
-    staff: rows[0] as { id: string; email: string },
+    staff: rows[0] as { id: number; email: string },
     chat,
     store,
     model,
@@ -42,9 +42,9 @@ async function shop(...replies: Parameters<typeof scripted>) {
       await accept(db, { kind: 'message', messageId: ++message, conversationId: 9, customerId, content }, 'delivery')
       await work()
     },
-    proposals: async () => (await db.query('select * from proposals order by requested_at, id')).rows,
-    states: async () => (await db.query('select state from proposals order by requested_at, id')).rows.map((row) => row.state),
-    history: async () => (await db.query('select to_state from proposal_events order by id')).rows.map((row) => row.to_state),
+    proposals: async () => (await sql.query('select * from proposals order by requested_at, id')).rows,
+    states: async () => (await sql.query('select state from proposals order by requested_at, id')).rows.map((row) => row.state),
+    history: async () => (await sql.query('select to_state from proposal_events order by id')).rows.map((row) => row.to_state),
   }
 }
 
@@ -84,7 +84,7 @@ test('a second request for the same line is refused while it waits and after the
   await s.work()
   await s.write('Refund my lamp again')
   assert.deepEqual([await s.states(), s.store.state.requests.length], [['executed'], 1])
-  const { rows } = await db.query("select result::json->>'refused' as refused from tool_calls order by id")
+  const { rows } = await sql.query("select result::json->>'refused' as refused from tool_calls order by id")
   assert.deepEqual(rows.map((row) => row.refused), [null, 'already_handled', 'already_handled'])
 })
 
@@ -132,7 +132,7 @@ test('a refusal counts as failed only when the refund is not on the order', asyn
   await paid.work()
   assert.deepEqual(await paid.states(), ['executed'])
 
-  await emptyDb(db)
+  await emptyDb(sql)
   const refused = await approved()
   refused.store.state.behaviour = ['refused']
   await refused.work()
@@ -242,9 +242,9 @@ test('while the helpdesk is down, a result is tried again without piling up jobs
   const down = t.mock.method(s.deps.helpdesk, 'status', async () => {
     throw new Error('down')
   })
-  const answerJobs = async () => (await db.query("select count(*)::int as n from jobs where kind = 'answer'")).rows[0].n
+  const answerJobs = async () => (await sql.query("select count(*)::int as n from jobs where kind = 'answer'")).rows[0].n
   const retry = async () => {
-    await db.query("update outbox set created_at = now() - interval '2 minutes'")
+    await sql.query("update outbox set created_at = now() - interval '2 minutes'")
     await runMaintenance(s.deps)
     for (let attempt = 0; attempt < 3; attempt++) await s.work()
   }
@@ -276,12 +276,12 @@ test('the result is sent after staff took over, but not to another customer', as
   await s.work()
   assert.match(s.chat.sent.at(-1)!, /has been made/)
 
-  await emptyDb(db)
+  await emptyDb(sql)
   const other = await approved(say('Hello.'))
   await accept(db, { kind: 'message', messageId: 50, conversationId: 9, customerId: 'cus_sari', content: 'hi' }, 'delivery')
-  await db.query("update jobs set state = 'done' where kind = 'refund'")
+  await sql.query("update jobs set state = 'done' where kind = 'refund'")
   await other.work()
-  await db.query("update jobs set state = 'queued' where kind = 'refund'")
+  await sql.query("update jobs set state = 'queued' where kind = 'refund'")
   await other.work()
   assert.deepEqual(await other.states(), ['executed'])
   assert.ok(!other.chat.sent.some((content) => content.startsWith('Your refund')))
@@ -294,19 +294,64 @@ test('a request from a run that is discarded is never stored', async () => {
   assert.deepEqual([await s.proposals(), s.chat.sent], [[], []])
 })
 
-test('two lines of one order are refunded one after the other', async () => {
+test('two lines of one order are refunded one after the other', async (t) => {
   const both = use('propose_refund', { order_number: 7, line: 2, quantity: 1, reason: 'wrong_item', customer_words: 'Wrong book' }, 'call_2')
   const s = await shop(lampRefund(2), both, say('Two requests.'))
   await s.write('Both are wrong')
   for (const proposal of await s.proposals()) await approve(db, proposal.id, s.staff, NOW)
+  const { refund } = s.store
+  let atOnce = 0
+  t.mock.method(s.store, 'refund', async (request: Parameters<typeof refund>[0]) => {
+    assert.equal(++atOnce, 1)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    atOnce--
+    return refund(request)
+  })
   await Promise.all([s.work(), s.work()])
   await s.work()
   assert.deepEqual(await s.states(), ['executed', 'executed'])
   assert.equal(s.store.state.refundable.payments[0]!.refunded, usd('77'))
 })
 
+test('a request, its message to staff, and its job are saved together or not at all', async () => {
+  const s = await shop(lampRefund(), say('Waiting.'), lampRefund(), say('Waiting.'))
+  const refuse = (table: string, kind: string) => sql.query(`alter table ${table} add constraint refuse check (kind <> '${kind}') not valid`)
+  const allow = (table: string) => sql.query(`alter table ${table} drop constraint refuse`)
+
+  await refuse('outbox', 'note')
+  await s.write('My lamp is broken').finally(() => allow('outbox'))
+  assert.deepEqual([await s.proposals(), await s.history(), s.chat.sent], [[], [], []])
+  await s.work()
+  assert.deepEqual([await s.states(), s.chat.sent.length], [['proposed'], 2])
+
+  const { id } = (await s.proposals())[0]
+  await refuse('jobs', 'refund')
+  await assert.rejects(approve(db, id, s.staff, NOW).finally(() => allow('jobs')))
+  assert.deepEqual([await s.states(), await s.history()], [['proposed'], ['proposed']])
+})
+
+test('when saving an approval fails at the last moment, no refund job is left behind', async () => {
+  const s = await shop(lampRefund(), say('Waiting.'))
+  await s.write('My lamp is broken')
+  const { id } = (await s.proposals())[0]
+  // Deferred, so it fails at the commit, after every statement of the approval has succeeded.
+  await sql.query(`create function refuse() returns trigger language plpgsql as $$ begin raise exception 'refused at commit'; end $$;
+    create constraint trigger refuse after update on proposals deferrable initially deferred for each row execute function refuse()`)
+  try {
+    await assert.rejects(approve(db, id, s.staff, NOW))
+  } finally {
+    await sql.query('drop function refuse cascade')
+  }
+  const { rows } = await sql.query("select id from jobs where kind = 'refund'")
+  assert.deepEqual([rows, await s.states(), await s.history()], [[], ['proposed'], ['proposed']])
+
+  await approve(db, id, s.staff, NOW)
+  await s.work()
+  assert.deepEqual([await s.states(), s.store.state.requests.length], [['executed'], 1])
+})
+
 test('the audit log cannot be changed', async () => {
   await approved()
-  await assert.rejects(db.query("update proposal_events set actor = 'nobody'"), /append only/)
-  await assert.rejects(db.query('delete from proposal_events'), /append only/)
+  await assert.rejects(sql.query("update proposal_events set actor = 'nobody'"), /append only/)
+  await assert.rejects(sql.query('delete from proposal_events'), /append only/)
 })

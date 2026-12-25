@@ -1,6 +1,6 @@
 # Decisions
 
-Each entry says what was chosen, why, and what would change it. D1 to D8 are the original decisions. D9 to D14 were added after reading the Medusa and Chatwoot source, and are built. D15 adds the FAQ, D16 the later stages, D17 the model provider, D18 the licence, D19 the staff login, D20 the web framework, and D21 three details of the refund policy.
+Each entry says what was chosen, why, and what would change it. D1 to D8 are the original decisions. D9 to D14 were added after reading the Medusa and Chatwoot source, and are built. D15 adds the FAQ, D16 the later stages, D17 the model provider, D18 the licence, D19 the staff login, D20 the web framework, D21 four details of the refund policy, and D22 the ORM.
 
 ## D1. Add to an existing system instead of building a new app
 
@@ -121,17 +121,24 @@ Each entry says what was chosen, why, and what would change it. D1 to D8 are the
 **Changed by it:** a form without any sign of where it came from is refused, a webhook over 1 MB gets HTTP 413 instead of a closed connection, and staff who were signed in have to sign in once more.
 **Alternatives:** Node's own HTTP server, used until stage 2, and Fastify, which brings more than two small servers need.
 
-## D21. Shipping is not refunded, requests expire, and a rejection is final
+## D21. Shipping is not refunded, requests expire, a rejection is final, and one refund per order line
 
-**What:** a refund leaves out shipping (P5), a request that staff have not decided within 48 hours expires and goes to a person (P10), and after a rejection the agent does not propose the same order line again (P9).
-**Why:** these were gaps in the [store policy](POLICY.md), filled in while building stage 2. The project owner confirmed them on 2026-12-24.
+**What:** a refund leaves out shipping (P5), a request that staff have not decided within 48 hours expires and goes to a person (P10), and after a rejection the agent does not propose the same order line again (P9). A refund may cover only some units of an order line, and the other units of that line then go through staff (P7).
+**Why:** these were gaps in the [store policy](POLICY.md), filled in while building stage 2. The project owner confirmed the first three on 2026-12-24 and P7 on 2026-12-25.
 **Revisit:** if the evaluation shows customers stuck because of one of them.
+
+## D22. Prisma 8 for the database
+
+**Why:** queries and their results are checked against the tables by TypeScript, and migrations are planned from a description of the tables. With plain SQL, a wrong column name showed only when the query ran.
+**How:** fields have the names of their columns, so one name is used in code, SQL, and the database. A database from before Prisma that has the tables of stage 2 is taken over at the next start, with its data ([older ones](ARCHITECTURE.md#changing-the-database)).
+**Kept:** SQL for what Prisma cannot express in one statement, such as claiming a job. A change of a proposal's state is still one `UPDATE` with the expected state in its condition, because that is what stops a double refund.
+**Cost:** Prisma 8 was released on 2026-12-22, two days before this choice, and works differently from version 7. The lockfile grew from 43 packages to 398, most of them only for its command line.
+**Alternatives:** `pg` with plain SQL, used until then, and Prisma 7, which is better known but already the previous version.
 
 ## Open
 
 | Question | Proposed answer | Needed by |
 |---|---|---|
 | Default model and budget | `claude-haiku-5-5`, under $10 for one full evaluation ([estimate](EVALUATION.md#size-and-cost-of-a-full-run)) | Stage 1 |
-| Refunds for only some units of an order line, a detail added in [Store policy](POLICY.md) (P7) | As written there. Built that way, and not confirmed by the project owner. | Stage 3 |
 | Hosting for the demo | None yet | Stage 5 |
 | Whether to support Indonesian in the chat | English only in version 1. It would need its own scenarios. | After stage 3 |

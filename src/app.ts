@@ -5,7 +5,7 @@ import { approvalApp } from './approval/server.ts'
 import { chatwootClient } from './chatwoot/client.ts'
 import { readPayload, signatureIsValid, type Incoming } from './chatwoot/webhook.ts'
 import { codeVersion, type Config } from './config.ts'
-import { discardUnsent, openDb, transaction, type Db } from './db.ts'
+import { discardUnsent, INT, openDb, type Db } from './db.ts'
 import { startWorker } from './jobs/worker.ts'
 import { close, listen } from './listen.ts'
 import { medusaStore } from './medusa/client.ts'
@@ -14,19 +14,21 @@ const MAX_BODY_BYTES = 1_000_000
 
 export async function accept(db: Db, incoming: Incoming, deliveryId: string | null): Promise<void> {
   if (incoming.kind === 'ignored') return
-  await transaction(db, async (client) => {
+  await db.transaction(async (tx) => {
     if (incoming.kind === 'resolved') {
       // The next time this conversation is opened, the agent starts a new history.
-      await client.query('update conversations set session = session + 1 where id = $1', [incoming.conversationId])
-      await discardUnsent(client, incoming.conversationId, 'resolved')
+      await tx.orm.public.Conversation.where({ id: incoming.conversationId }).updateAndCount((conversation, { fns }) => ({
+        session: fns.raw`${conversation.session} + 1`.returns(INT),
+      }))
+      await discardUnsent(tx, incoming.conversationId, 'resolved')
       return
     }
-    const stored = await client.query(
-      `insert into webhook_events (message_id, delivery_id, conversation_id, customer_id, content)
-       values ($1, $2, $3, $4, $5) on conflict (message_id) do nothing`,
-      [incoming.messageId, deliveryId, incoming.conversationId, incoming.customerId, incoming.content],
+    const { messageId, conversationId, customerId, content } = incoming
+    const stored = await tx.orm.public.WebhookEvent.createAndCount(
+      [{ message_id: messageId, delivery_id: deliveryId, conversation_id: conversationId, customer_id: customerId, content }],
+      { onConflict: 'skip', conflictOn: ['message_id'] },
     )
-    if (stored.rowCount) await client.query('insert into jobs (conversation_id) values ($1)', [incoming.conversationId])
+    if (stored) await tx.orm.public.Job.create({ conversation_id: conversationId })
   })
 }
 
@@ -51,7 +53,7 @@ export function webhookApp(db: Db, secret: string, accountId: number): Hono {
 export async function startService(config: Config, model: Model): Promise<() => Promise<void>> {
   const db = await openDb(config.DATABASE_URL)
   // A job left running means the service stopped in the middle of it.
-  await db.query("update jobs set state = 'queued' where state = 'running'")
+  await db.orm.public.Job.where({ state: 'running' }).updateAndCount({ state: 'queued' })
   const now = () => new Date()
   const store = medusaStore(config.MEDUSA_URL, config.MEDUSA_SECRET_KEY, now)
   const approvalUrl = config.APPROVAL_URL.replace(/\/$/, '')
@@ -79,6 +81,6 @@ export async function startService(config: Config, model: Model): Promise<() => 
   return async () => {
     servers.forEach(close)
     await stopWorker()
-    await db.end()
+    await db.close()
   }
 }

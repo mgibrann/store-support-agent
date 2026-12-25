@@ -5,7 +5,7 @@ import { csrf } from 'hono/csrf'
 import { HTTPException } from 'hono/http-exception'
 import { secureHeaders } from 'hono/secure-headers'
 import { approve, getProposal, proposalsForOrder, reject, type Proposal } from '../actions/proposals.ts'
-import type { Db } from '../db.ts'
+import { TIMESTAMP, type Db } from '../db.ts'
 import type { Store } from '../medusa/client.ts'
 import { decideRefund } from '../policy/refund.ts'
 import { staffAuth, type Staff } from './auth.ts'
@@ -35,18 +35,29 @@ export function approvalApp({ db, store, sessionSecret, url, conversationUrl, no
   const cookie = { path: '/', httpOnly: true, sameSite: 'Lax', secure: url.startsWith('https:') } as const
 
   async function view(proposal: Proposal): Promise<ProposalView> {
-    const rows = async (sql: string, value: unknown) => (await db.query(sql, [value])).rows
-    const [staff, events, modelCalls, toolCalls, customerMessages, facts] = await Promise.all([
-      rows('select email from staff where id = $1', proposal.decided_by),
-      rows('select from_state, to_state, actor, detail, at from proposal_events where proposal_id = $1 order by id', proposal.id),
-      rows('select * from model_calls where run_id = $1 order by id', proposal.run_id),
-      rows('select * from tool_calls where run_id = $1 order by id', proposal.run_id),
-      db
-        .query('select content, received_at from webhook_events where conversation_id = $1 and customer_id = $2 order by message_id desc limit 20', [proposal.conversation_id, proposal.customer_id])
-        .then((result) => result.rows.reverse()),
+    const { Staff, ProposalEvent, ModelCall, ToolCall, WebhookEvent } = db.orm.public
+    const [staff, events, modelCalls, toolCalls, latestMessages, facts] = await Promise.all([
+      proposal.decided_by === null ? null : Staff.select('email').first({ id: proposal.decided_by }),
+      ProposalEvent.where({ proposal_id: proposal.id }).orderBy((event) => event.id.asc()).all(),
+      ModelCall.where({ run_id: proposal.run_id }).orderBy((call) => call.id.asc()).all(),
+      ToolCall.where({ run_id: proposal.run_id }).orderBy((call) => call.id.asc()).all(),
+      WebhookEvent.select('content', 'received_at')
+        .where({ conversation_id: proposal.conversation_id, customer_id: proposal.customer_id })
+        .orderBy((event) => event.message_id.desc())
+        .limit(20)
+        .all(),
       proposal.state === 'proposed' ? readStore(proposal) : null,
     ])
-    return { proposal, decidedBy: staff[0]?.email ?? null, store: facts, customerMessages, events, modelCalls, toolCalls, conversationUrl: conversationUrl(proposal.conversation_id) }
+    return {
+      proposal,
+      decidedBy: staff?.email ?? null,
+      store: facts,
+      customerMessages: latestMessages.reverse(),
+      events: events as ProposalView['events'],
+      modelCalls,
+      toolCalls,
+      conversationUrl: conversationUrl(proposal.conversation_id),
+    }
   }
 
   async function readStore(proposal: Proposal): Promise<ProposalView['store']> {
@@ -123,10 +134,13 @@ export function approvalApp({ db, store, sessionSecret, url, conversationUrl, no
 
   app.get('/', async (c) => {
     const [waiting, recent] = await Promise.all([
-      db.query("select * from proposals where state = 'proposed' order by requested_at"),
-      db.query("select * from proposals where state <> 'proposed' order by coalesce(decided_at, requested_at) desc limit 20"),
+      db.orm.public.Proposal.where({ state: 'proposed' }).orderBy((proposal) => proposal.requested_at.asc()).all(),
+      db.orm.public.Proposal.where((proposal) => proposal.state.neq('proposed'))
+        .orderBy((proposal, { fns }) => fns.raw`coalesce(${proposal.decided_at}, ${proposal.requested_at})`.returns(TIMESTAMP).desc())
+        .limit(20)
+        .all(),
     ])
-    return c.html(listPage(waiting.rows, recent.rows, c.var.user))
+    return c.html(listPage(waiting as Proposal[], recent as Proposal[], c.var.user))
   })
 
   app.use('/proposals/:id/*', async (c, next) => {

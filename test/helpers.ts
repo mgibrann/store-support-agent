@@ -1,7 +1,8 @@
 import { basename } from 'node:path'
+import pg from 'pg'
 import type { Message, Model, ModelReply } from '../src/agent/types.ts'
 import type { Helpdesk } from '../src/chatwoot/client.ts'
-import { openDb, type Db } from '../src/db.ts'
+import { openDb } from '../src/db.ts'
 import type { Store } from '../src/medusa/client.ts'
 import { parseAmount } from '../src/money.ts'
 import type { RefundOrder } from '../src/policy/refund.ts'
@@ -133,9 +134,15 @@ export const toolContext = (customerId: string | null, store: Store = fakeStore(
 // Needs the PostgreSQL from infra/medusa. Each test file has its own database, which it empties, so
 // that the files can run at the same time.
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL ?? 'postgres://postgres:medusa-local-only@localhost:5434/support_agent_test'
-export const testDb = () => openDb(`${TEST_DATABASE_URL}_${basename(process.argv[1]!).split('.')[0]}`)
-export const emptyDb = (db: Db) =>
-  db.query('truncate outbox, jobs, messages, model_calls, tool_calls, webhook_events, proposal_events, proposals, staff, runs, conversations restart identity')
+// sql is a connection of its own, so that what Prisma writes is not checked by Prisma.
+export async function testDb() {
+  const url = `${TEST_DATABASE_URL}_${basename(process.argv[1]!).split('.')[0]}`
+  const db = await openDb(url)
+  const sql = new pg.Pool({ connectionString: url })
+  return { url, db, sql, end: () => Promise.all([db.close(), sql.end()]) }
+}
+export const emptyDb = (sql: pg.Pool) =>
+  sql.query('truncate outbox, jobs, messages, model_calls, tool_calls, webhook_events, proposal_events, proposals, staff, runs, conversations restart identity')
 
 export function fakeHelpdesk() {
   const sent: string[] = []
