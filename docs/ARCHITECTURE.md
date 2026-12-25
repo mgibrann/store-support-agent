@@ -229,6 +229,10 @@ The service and the shop page check the ones they need at startup and stop if on
 
 The tables are described in [`contract.prisma`](../src/prisma/contract.prisma). The service applies the migrations in [`migrations/`](../migrations/) when it starts.
 
+A database from before Prisma is taken over at the next start if it has the tables of stage 2. One with only the tables of stage 1 is refused and keeps its data: start the service once at commit `dc52e32`, the last one before Prisma, and then this version.
+
+To change the tables:
+
 1. Change `src/prisma/contract.prisma`, and run `pnpm contract`.
 2. Run `pnpm db:plan --name <what-changes>`, and read the SQL that it prints.
 3. Run `pnpm prisma migration ref set db <name of the new folder in migrations/app>`, so that the next plan starts from there.

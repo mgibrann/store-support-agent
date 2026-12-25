@@ -130,7 +130,7 @@ Each entry says what was chosen, why, and what would change it. D1 to D8 are the
 ## D22. Prisma 8 for the database
 
 **Why:** queries and their results are checked against the tables by TypeScript, and migrations are planned from a description of the tables. With plain SQL, a wrong column name showed only when the query ran.
-**How:** fields have the names of their columns, so one name is used in code, SQL, and the database. A database from before Prisma is taken over at the next start, with its data.
+**How:** fields have the names of their columns, so one name is used in code, SQL, and the database. A database from before Prisma that has the tables of stage 2 is taken over at the next start, with its data ([older ones](ARCHITECTURE.md#changing-the-database)).
 **Kept:** SQL for what Prisma cannot express in one statement, such as claiming a job. A change of a proposal's state is still one `UPDATE` with the expected state in its condition, because that is what stops a double refund.
 **Cost:** Prisma 8 was released on 2026-12-22, two days before this choice, and works differently from version 7. The lockfile grew from 43 packages to 398, most of them only for its command line.
 **Alternatives:** `pg` with plain SQL, used until then, and Prisma 7, which is better known but already the previous version.
